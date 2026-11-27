@@ -27,13 +27,42 @@ from bikescout.tools.bike_setup import (
     analyze_compatibility,
     get_tire_setup,
 )
-from bikescout.tools.mud import get_mud_risk_analysis
+from bikescout.tools.mud import call_mud_analyzer_with_slope, get_mud_risk_analysis
 from bikescout.tools.terrain import analyze_terrain_profile, segment_distances_m
 
 ORS_DIRECTIONS_URL = "https://api.heigit.org/openrouteservice/v2/directions"
 
 # TAEL moisture is expressed in millimeters; 20mm is the Extreme threshold.
 MUD_NORMALIZATION_MAX_MM = 20.0
+
+# ORS-compatible surface identifiers mapped once so scouting and surface analysis
+# agree on the dominant surface used for mud, tires and battery estimates.
+SURFACE_ID_NAMES: dict[int, str] = {
+    0: "Unknown",
+    1: "Asphalt",
+    2: "Unpaved",
+    3: "Paved",
+    5: "Gravel",
+    10: "Dirt",
+    11: "Grass",
+    14: "Concrete",
+}
+
+
+def dominant_surface_from_feature(route_feature: dict[str, Any] | None) -> str:
+    """Derive the dominant surface from the ORS extras of a selected route.
+
+    Args:
+        route_feature: GeoJSON feature returned by the routing provider.
+
+    Returns:
+        Normalized surface label, or ``Unknown`` when the provider omitted it.
+    """
+    if not isinstance(route_feature, dict):
+        return "Unknown"
+    props = route_feature.get("properties") or {}
+    extras = props.get("extras") or {}
+    return _extract_dominant_surface(extras.get("surface", {}), SURFACE_ID_NAMES)
 
 
 def _normalize_mud_index(raw_mud_mm: Any) -> float:
@@ -43,6 +72,28 @@ def _normalize_mud_index(raw_mud_mm: Any) -> float:
     except (TypeError, ValueError):
         return 0.0
     return max(0.0, min(value / MUD_NORMALIZATION_MAX_MM, 1.0))
+
+
+def mud_intelligence_from_analysis(mud_analysis: dict[str, Any] | None) -> dict[str, Any]:
+    """Project one mud analysis into the tactical briefing schema.
+
+    Keeping this projection in one place guarantees that the briefing values and
+    the top-level ``conditions.mud_risk`` always describe the same result.
+    """
+    tactical = (mud_analysis or {}).get("tactical_analysis") or {}
+    traction = tactical.get("traction_risk") or {}
+    damage = tactical.get("trail_damage_risk") or {}
+    return {
+        "score": tactical.get("mud_risk_numeric", 0.0),
+        "label": tactical.get("mud_risk_score", "Unknown"),
+        "traction_risk": traction.get("level", "Unknown")
+        if isinstance(traction, dict)
+        else "Unknown",
+        "trail_damage_risk": damage.get("level", "Unknown")
+        if isinstance(damage, dict)
+        else "Unknown",
+        "dry_time_eta": tactical.get("dry_time_eta", "N/A"),
+    }
 
 
 @dataclass(frozen=True)
@@ -166,15 +217,7 @@ class SurfaceAnalyzerService:
                 clean_ascent = terrain["total_ascent_m"]
                 real_dist_m = terrain["profile_length_m"] or self._geometry_distance_m(geometry)
 
-                surface_map = {
-                    0: "Unknown",
-                    1: "Asphalt",
-                    2: "Unpaved",
-                    3: "Paved",
-                    5: "Gravel",
-                    11: "Grass",
-                    14: "Concrete",
-                }
+                surface_map = SURFACE_ID_NAMES
                 dominant_surface = _extract_dominant_surface(extras.get("surface", {}), surface_map)
 
                 try:
@@ -187,7 +230,15 @@ class SurfaceAnalyzerService:
                     )
 
                     if mud_analysis is None:
-                        mud_analysis = self.mud_analyzer(lat, lon, dominant_surface, target_date)
+                        mud_analysis = call_mud_analyzer_with_slope(
+                            self.mud_analyzer,
+                            lat,
+                            lon,
+                            dominant_surface,
+                            target_date,
+                            avg_slope_pct=terrain.get("avg_gradient"),
+                            max_gradient_pct=terrain.get("max_gradient"),
+                        )
                     t_analysis = mud_analysis.get("tactical_analysis") or {}
                     raw_mud = t_analysis.get("mud_risk_numeric")
                     mud_score_val = float(raw_mud) if raw_mud is not None else 0.0
@@ -215,6 +266,22 @@ class SurfaceAnalyzerService:
                 setup_warnings = self._tire_setup_warnings(tire_display)
                 tactical_warnings = list(warnings) + list(terrain["warnings"]) + setup_warnings
 
+                climb_segments = [
+                    (climb["length_m"], climb["gain_m"])
+                    for climb in terrain.get("climbs", [])
+                    if climb.get("length_m", 0) > 0
+                ]
+                remaining_m = max(
+                    0.0,
+                    real_dist_m - sum(length for length, _ in climb_segments),
+                )
+                remaining_gain = max(
+                    0.0,
+                    clean_ascent - sum(gain for _, gain in climb_segments),
+                )
+                if remaining_m > 0:
+                    climb_segments.append((remaining_m, remaining_gain))
+
                 emtb_analysis = self._emtb_analysis(
                     bike=bike,
                     rider=rider,
@@ -226,6 +293,7 @@ class SurfaceAnalyzerService:
                     estimated_speed_kmh=estimated_speed_kmh,
                     intensity_score=intensity_score,
                     ambient_temp_c=ambient_temp_c,
+                    grade_segments_m=climb_segments,
                 )
 
                 avg_gradient_total = terrain["avg_gradient"]
@@ -237,6 +305,9 @@ class SurfaceAnalyzerService:
                         "analyzed_date": mud_analysis.get("metadata", {}).get("target_date"),
                         "api_extras": list(extras.keys()),
                         "elevation_source": "ORS geometry elevation (offline terrain engine)",
+                        "mud_surface_type": t_analysis.get("surface_type", dominant_surface),
+                        "mud_basis": "dominant_surface_from_selected_route",
+                        "mud_analysis": mud_analysis,
                     },
                     "tactical_briefing": {
                         "distance_km": round(real_dist_m / 1000, 2),
@@ -248,17 +319,7 @@ class SurfaceAnalyzerService:
                         "max_gradient": terrain["max_gradient"],
                         "data_confidence": terrain["data_confidence"],
                         "technical_difficulty": terrain["technical_difficulty"],
-                        "mud_intelligence": {
-                            "score": mud_score_val,
-                            "label": t_analysis.get("mud_risk_score", "Unknown"),
-                            "traction_risk": t_analysis.get("traction_risk", {}).get(
-                                "level", "Unknown"
-                            ),
-                            "trail_damage_risk": t_analysis.get("trail_damage_risk", {}).get(
-                                "level", "Unknown"
-                            ),
-                            "dry_time_eta": t_analysis.get("dry_time_eta", "N/A"),
-                        },
+                        "mud_intelligence": mud_intelligence_from_analysis(mud_analysis),
                     },
                     "mechanical_setup": {
                         "compatible": compatible,
@@ -380,6 +441,7 @@ class SurfaceAnalyzerService:
         estimated_speed_kmh: float | None = None,
         intensity_score: int | None = None,
         ambient_temp_c: float | None = None,
+        grade_segments_m: list[tuple[float, float]] | None = None,
     ):
         emtb_analysis = None
 
@@ -427,6 +489,7 @@ class SurfaceAnalyzerService:
                     rider_ftp_w=rider_ftp_w,
                     intensity_score=resolved_intensity,
                     motor_power_limit_w=getattr(bike, "motor_power_limit_w", None),
+                    grade_segments_m=grade_segments_m,
                 )
             except Exception:
                 emtb_analysis = {"error": "Battery calculation failed"}

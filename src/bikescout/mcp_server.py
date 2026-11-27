@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import math
 import os
 import sys
 import traceback
@@ -49,7 +48,7 @@ from bikescout.tools.gonogo import calculate_ride_windows
 from bikescout.tools.nutrition import get_nutrition_plan
 from bikescout.tools.race.analysis import analyze_track
 from bikescout.tools.scouting import get_complete_trail_scout
-from bikescout.tools.weather import get_weather_forecast
+from bikescout.tools.weather import get_weather_forecast, ride_window_temperature
 
 mcp = FastMCP("BikeScout")
 
@@ -227,9 +226,11 @@ def trail_scout(
     include_weather: bool = False,
     include_mud_analysis: bool = False,
     include_nutrition_plan: bool = False,
+    weather_window_start_hour: int | None = None,
+    weather_window_end_hour: int | None = None,
 ) -> FullMissionBriefingResponse:
     """
-    Advanced trail discovery.
+    Advanced trail discovery with configurable ride-window weather analysis.
     Returns route data, difficulty, a GPX file, and a URI with the altimetry report.
     that can be displayed directly in the chat.
     Supports both single-point Round Trips and A->B separate destinations.
@@ -259,6 +260,10 @@ def trail_scout(
         include_weather: If True, includes weather conditions.
         include_mud_analysis: If True, generates a report including mud analysis.
         include_nutrition_plan: If True, generates nutrition plan report.
+        weather_window_start_hour: Optional inclusive start hour (0-23); defaults to a
+            duration-aware window beginning at the forecast reference hour.
+        weather_window_end_hour: Optional inclusive end hour (0-23); defaults to the
+            mission duration or the configured 19:00 ceiling.
     Returns:
         FullMissionBriefingResponse: A comprehensive tactical intelligence report containing:
         - info: Route metrics (distance, ascent, difficulty) and deep surface analysis
@@ -316,6 +321,8 @@ def trail_scout(
             include_mud_analysis,
             include_nutrition_plan,
             sweat_rate_ml_per_hour=getattr(rider, "sweat_rate_ml_per_hour", None),
+            weather_window_start=weather_window_start_hour,
+            weather_window_end=weather_window_end_hour,
         )
         if data.get("status") == "Error":
             return _error_mission_response(reason=_error_reason(data), tool_name="trail_scout")
@@ -629,35 +636,7 @@ def _ride_window_temperature(
     Returns:
         The temperature in °C and a label describing where it came from.
     """
-    metadata = weather_data.get("metadata") or {}
-    start_label = str(metadata.get("target_time_local") or "")
-    try:
-        start_hour = int(start_label.split(":")[0])
-    except (ValueError, IndexError):
-        start_hour = 9
-    try:
-        window_hours = max(1, min(24, math.ceil(float(duration_hours))))
-    except (TypeError, ValueError):
-        window_hours = 1
-    end_hour = min(23, start_hour + window_hours - 1)
-
-    window_temps: list[float] = []
-    for entry in weather_data.get("tactical_forecast") or []:
-        try:
-            hour = int(str(entry["time"]).split(":")[0])
-            temp = float(str(entry["temp"]).replace("°C", "").strip())
-        except (ValueError, KeyError, TypeError):
-            continue
-        if start_hour <= hour <= end_hour:
-            window_temps.append(temp)
-    if window_temps:
-        return max(window_temps), "ride_window"
-
-    reference = weather_data.get("reference_conditions") or {}
-    try:
-        return float(reference["temp"]), "reference_fallback"
-    except (KeyError, TypeError, ValueError):
-        return 20.0, "default"
+    return ride_window_temperature(weather_data, duration_hours)
 
 
 @mcp.tool()

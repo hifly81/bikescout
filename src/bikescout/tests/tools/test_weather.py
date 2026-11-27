@@ -32,6 +32,7 @@ from bikescout.tools.weather import (
     describe_weather_code,
     get_safety_advice,
     get_weather_forecast,
+    ride_window_temperature,
     unavailable_safety_advice,
 )
 
@@ -642,6 +643,72 @@ def test_apply_weather_windowing_skips_bad_rows():
 
     assert len(result["tactical_forecast"]) == 2
     assert result["reference_conditions"]["temp"] == 22.0
+
+
+def test_apply_weather_windowing_separates_day_and_window_extremes():
+    weather_data = {
+        "tactical_forecast": [
+            {
+                "time": "09:00",
+                "temp": "20",
+                "wind": "10",
+                "wind_direction": "180",
+                "rain_mm": "0.5",
+            },
+            {
+                "time": "10:00",
+                "temp": "22",
+                "wind": "12",
+                "wind_direction": "190",
+                "rain_mm": "1.5",
+            },
+            {
+                "time": "18:00",
+                "temp": "35",
+                "wind": "14",
+                "wind_direction": "200",
+                "rain_mm": "0.0",
+            },
+        ],
+        "reference_conditions": {"temp_max": 35},
+    }
+
+    result = apply_weather_windowing(weather_data, 9, 10)
+    ref = result["reference_conditions"]
+
+    assert ref["day_temp_max"] == 35
+    assert ref["temp_max"] == 22.0
+    assert ref["window_temp_max"] == 22.0
+    assert ref["window_temp_min"] == 20.0
+    assert ref["window_rain_total_mm"] == 2.0
+    assert ref["temperature_basis"] == "ride_window"
+    assert result["metadata"]["weather_window"] == {"start": 9, "end": 10}
+
+
+def test_apply_weather_windowing_rejects_invalid_boundaries():
+    with pytest.raises(WeatherDataError, match="start must be between"):
+        apply_weather_windowing({"tactical_forecast": []}, 24, 25)
+    with pytest.raises(WeatherDataError, match="end hour must not precede"):
+        apply_weather_windowing({"tactical_forecast": []}, 12, 9)
+
+
+def test_ride_window_temperature_ignores_daily_peak():
+    weather_data = {
+        "metadata": {"target_time_local": "08:00"},
+        "tactical_forecast": [
+            {"time": "08:00", "temp": "18"},
+            {"time": "09:00", "temp": "20"},
+            {"time": "10:00", "temp": "22"},
+            {"time": "11:00", "temp": "35"},
+        ],
+        "reference_conditions": {"temp_max": 35},
+    }
+
+    assert ride_window_temperature(weather_data, 2.5) == (22.0, "ride_window")
+    assert ride_window_temperature(weather_data, 8.0, start_hour=11, end_hour=11) == (
+        35.0,
+        "ride_window",
+    )
 
 
 def test_circular_mean_degrees_handles_wraparound_and_ambiguity():

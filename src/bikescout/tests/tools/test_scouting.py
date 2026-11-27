@@ -1460,3 +1460,190 @@ def test_module_level_wrapper(monkeypatch):
 
     assert result == {"status": "Success"}
     assert len(fake_service.calls) == 1
+
+
+def _route_feature(surface_value: int | None = None) -> dict[str, Any]:
+    extras: dict[str, Any] = {}
+    if surface_value is not None:
+        extras["surface"] = {
+            "summary": [{"value": surface_value, "distance": 12000}],
+            "details": [],
+        }
+    return {
+        "properties": {
+            "summary": {"distance": 40000},
+            "ascent": 500,
+            "extras": extras,
+        },
+        "geometry": {"coordinates": [[10.0, 45.0, 100], [10.001, 45.001, 110]]},
+    }
+
+
+def _mud_payload(surface: str, score: float = 2.5) -> dict[str, Any]:
+    return {
+        "status": "Success",
+        "tactical_analysis": {
+            "surface_type": surface,
+            "mud_risk_numeric": score,
+            "mud_risk_score": "Low",
+            "traction_risk": {"level": "Low", "advice": "Grip acceptable"},
+            "trail_damage_risk": {"level": "Low", "advice": "No ruts expected"},
+            "dry_time_eta": "Ready Now",
+        },
+    }
+
+
+def test_mud_uses_route_surface_and_is_single_source():
+    calls: list[dict[str, Any]] = []
+    payload = _route_feature(surface_value=1)  # ORS surface id 1 = Asphalt
+    session = FakeSession(response=FakeResponse(payload={"features": [payload]}))
+    service = make_service(session)
+    mud_payload = _mud_payload("Asphalt")
+
+    def mud_analyzer(lat, lon, surface, target_date=None, **kwargs):
+        calls.append({"surface": surface, "kwargs": kwargs})
+        return mud_payload
+
+    service.mud_analyzer = mud_analyzer
+
+    result = service.get_complete_trail_scout(
+        api_key="key",
+        latitude=45.0,
+        longitude=10.0,
+        rider=make_rider(),
+        bike=make_bike("gravel", False),
+        mission=make_mission(),
+        include_mud_analysis=True,
+    )
+
+    assert calls[0]["surface"] == "Asphalt"
+    metadata = result["info"]["surface_analysis"]["metadata"]
+    assert metadata["mud_surface_type"] == "Asphalt"
+    assert metadata["mud_basis"] == "route_surface_extras"
+    assert metadata["mud_analysis"] == mud_payload
+    assert result["conditions"]["mud_risk"] == mud_payload
+
+    intelligence = result["info"]["surface_analysis"]["tactical_briefing"]["mud_intelligence"]
+    assert intelligence["score"] == mud_payload["tactical_analysis"]["mud_risk_numeric"]
+    assert intelligence["label"] == mud_payload["tactical_analysis"]["mud_risk_score"]
+
+
+def test_mud_falls_back_to_breakdown_surface_when_route_extras_are_missing():
+    seen_surfaces: list[str] = []
+    session = FakeSession(response=FakeResponse(payload={"features": [_route_feature()]}))
+    service = make_service(session)
+
+    def mud_analyzer(lat, lon, surface, target_date=None, **kwargs):
+        seen_surfaces.append(surface)
+        return _mud_payload(surface) if surface == "Gravel" else {"status": "Error"}
+
+    service.mud_analyzer = mud_analyzer
+
+    result = service.get_complete_trail_scout(
+        api_key="key",
+        latitude=45.0,
+        longitude=10.0,
+        rider=make_rider(),
+        bike=make_bike("gravel", False),
+        mission=make_mission(),
+        include_mud_analysis=True,
+    )
+
+    assert seen_surfaces == ["Gravel"]
+    metadata = result["info"]["surface_analysis"]["metadata"]
+    assert metadata["mud_basis"] == "surface_breakdown_fallback"
+    assert metadata["mud_surface_type"] == "Gravel"
+    assert result["conditions"]["mud_risk"]["status"] == "Success"
+    assert (
+        result["info"]["surface_analysis"]["tactical_briefing"]["mud_intelligence"]["score"] == 2.5
+    )
+
+
+def test_ride_window_excludes_daily_peak_and_reports_provenance():
+    weather = {
+        "status": "Success",
+        "metadata": {"target_time_local": "08:00"},
+        "tactical_forecast": [
+            {
+                "time": "08:00",
+                "temp": 18,
+                "app_temp": 17,
+                "wind": 8,
+                "gusts": 12,
+                "rain_prob": 0,
+                "rain_mm": 0.0,
+            },
+            {
+                "time": "09:00",
+                "temp": 20,
+                "app_temp": 19,
+                "wind": 8,
+                "gusts": 12,
+                "rain_prob": 0,
+                "rain_mm": 0.0,
+            },
+            {
+                "time": "10:00",
+                "temp": 22,
+                "app_temp": 21,
+                "wind": 8,
+                "gusts": 12,
+                "rain_prob": 0,
+                "rain_mm": 0.0,
+            },
+            {
+                "time": "11:00",
+                "temp": 35,
+                "app_temp": 37,
+                "wind": 8,
+                "gusts": 12,
+                "rain_prob": 0,
+                "rain_mm": 0.0,
+            },
+        ],
+        "reference_conditions": {"temp_max": 35},
+    }
+    session = FakeSession(response=FakeResponse(payload={"features": [_route_feature()]}))
+    service = make_service(session)
+    service.weather_getter = lambda *args, **kwargs: weather
+
+    result = service.get_complete_trail_scout(
+        api_key="key",
+        latitude=45.0,
+        longitude=10.0,
+        rider=make_rider(),
+        bike=make_bike("gravel", False),
+        mission=make_mission(),
+        include_weather=True,
+    )
+
+    conditions = result["conditions"]
+    assert conditions["weather_window"] == {
+        "start": 8,
+        "end": 10,
+        "basis": "duration_aware",
+    }
+    assert conditions["max_temp_detected"] == "22.0°C"
+    assert conditions["day_temp_max"] == "35.0°C"
+    assert conditions["max_temp_basis"] == "ride_window"
+
+
+def test_weather_failure_returns_structured_warning():
+    session = FakeSession(response=FakeResponse(payload={"features": [_route_feature()]}))
+    service = make_service(session)
+    service.weather_getter = lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("offline"))
+
+    result = service.get_complete_trail_scout(
+        api_key="key",
+        latitude=45.0,
+        longitude=10.0,
+        rider=make_rider(),
+        bike=make_bike("gravel", False),
+        mission=make_mission(),
+        include_weather=True,
+    )
+
+    warning = next(w for w in result["warnings"] if w["code"] == "weather_fetch_failed")
+    assert warning["severity"] == "error"
+    assert warning["source"] == "weather"
+    assert result["conditions"]["weather_error"] == "Technical bypass: offline"

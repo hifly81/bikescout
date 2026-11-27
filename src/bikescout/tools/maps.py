@@ -155,8 +155,15 @@ class TacticalMapService:
             return {"status": "Error", "message": f"Local Map Generation Failed: {exc}"}
 
     def cleanup_old_png_files(self, directory: Path) -> None:
+        """Remove stale artifacts owned by this service only.
+
+        Args:
+            directory: Artifact directory to inspect. Only ``tactical_map_*.png``
+                files are eligible; unrelated PNGs (parallel runs or external
+                tools) are never removed.
+        """
         now = time.time()
-        for file_path in directory.glob("*.png"):
+        for file_path in directory.glob("tactical_map_*.png"):
             try:
                 if (
                     file_path.is_file()

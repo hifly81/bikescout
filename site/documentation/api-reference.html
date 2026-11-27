@@ -325,6 +325,18 @@
                                 <td class="text-blue-400/70 italic text-xs">Default: false</td>
                                 <td>Generate a nutrition plan report.</td>
                             </tr>
+                            <tr>
+                                <td class="py-2 px-3"><code>weather_window_start_hour</code></td>
+                                <td class="py-2 px-3 text-blue-300"><code>int | null</code></td>
+                                <td class="text-blue-400/70 italic text-xs">Default: null</td>
+                                <td>Optional inclusive ride-window start hour (0-23); defaults to a duration-aware window.</td>
+                            </tr>
+                            <tr>
+                                <td class="py-2 px-3"><code>weather_window_end_hour</code></td>
+                                <td class="py-2 px-3 text-blue-300"><code>int | null</code></td>
+                                <td class="text-blue-400/70 italic text-xs">Default: null</td>
+                                <td>Optional inclusive ride-window end hour (0-23); defaults to the mission duration or 19:00.</td>
+                            </tr>
                             </tbody>
                         </table>
                     </div>
@@ -1419,6 +1431,8 @@
                         <tr><td><code>warnings</code></td><td><code>list[string]</code></td><td><code>[]</code></td><td>Setup-specific warnings such as pinch-flat risk or rim-width mismatch.</td></tr>
                         <tr><td><code>confidence</code></td><td><code>string | null</code></td><td><code>null</code></td><td>Confidence in the recommendation: <code>low</code> for the current heuristic, uncalibrated model.</td></tr>
                         <tr><td><code>model_basis</code></td><td><code>string | null</code></td><td><code>null</code></td><td>Short description of the model and its calibration status.</td></tr>
+                        <tr><td><code>pressure_bounds_psi</code></td><td><code>dict[string, float] | null</code></td><td><code>null</code></td><td>Physical low/high PSI bounds applied to the recommendation.</td></tr>
+                        <tr><td><code>calibration_note</code></td><td><code>string | null</code></td><td><code>null</code></td><td>Explicit note on heuristic calibration and input completeness.</td></tr>
                         <tr><td><code>tactical_display</code></td><td><code>string</code></td><td>-</td><td>Human-readable string with differential pressures, for example <code>F: 20.0 PSI | R: 25.5 PSI (1.38/1.76 bar)</code>.</td></tr>
                         </tbody>
                     </table>
@@ -1656,7 +1670,12 @@
                         <tr><td><code>wind_gusts</code></td><td><code>float</code></td><td>-</td><td>Wind gusts in km/h at the reference hour.</td></tr>
                         <tr><td><code>wind_direction</code></td><td><code>int</code></td><td>-</td><td>Wind bearing in degrees at the reference hour.</td></tr>
                         <tr><td><code>reference_hour_local</code></td><td><code>string</code></td><td>-</td><td>Local reference hour in HH:MM format.</td></tr>
-                        <tr><td><code>temp_max</code></td><td><code>float</code></td><td>-</td><td>Highest forecast temperature of the analyzed day.</td></tr>
+                        <tr><td><code>temp_max</code></td><td><code>float | null</code></td><td><code>null</code></td><td>Peak temperature of the analyzed window: the full day before windowing, then the ride window.</td></tr>
+                        <tr><td><code>day_temp_max</code></td><td><code>float | null</code></td><td><code>null</code></td><td>Full-day peak temperature, retained when the forecast is windowed.</td></tr>
+                        <tr><td><code>window_temp_max</code></td><td><code>float | null</code></td><td><code>null</code></td><td>Peak temperature inside the ride window; null outside a windowed payload.</td></tr>
+                        <tr><td><code>window_temp_min</code></td><td><code>float | null</code></td><td><code>null</code></td><td>Lowest temperature inside the ride window; null outside a windowed payload.</td></tr>
+                        <tr><td><code>window_rain_total_mm</code></td><td><code>float | null</code></td><td><code>null</code></td><td>Cumulative rainfall across the ride window in millimeters.</td></tr>
+                        <tr><td><code>temperature_basis</code></td><td><code>string | null</code></td><td><code>null</code></td><td>Where temp_max came from: <code>full_day</code>, <code>ride_window</code> or <code>ride_window_unavailable</code>.</td></tr>
                         <tr><td><code>weather_code</code></td><td><code>int | null</code></td><td><code>null</code></td><td>WMO code at the reference hour.</td></tr>
                         <tr><td><code>condition</code></td><td><code>string | null</code></td><td><code>null</code></td><td>Description of the reference WMO code.</td></tr>
                         <tr><td><code>temp</code></td><td><code>float | null</code></td><td><code>null</code></td><td>Mean temperature after ride-window filtering.</td></tr>
@@ -1723,7 +1742,7 @@
                         <tr><td><code>gain_m</code></td><td><code>float</code></td><td>-</td><td>Total vertical ascent (D+) of the climb in meters.</td></tr>
                         <tr><td><code>avg_grade</code></td><td><code>float</code></td><td>-</td><td>Average gradient percentage for the entire duration of the sector.</td></tr>
                         <tr><td><code>category</code></td><td><code>string</code></td><td>-</td><td>BikeScout heuristic climb category (e.g., 'Cat 4', 'Cat 1', 'HC'). Not an official UCI race classification.</td></tr>
-                        <tr><td><code>category_system</code></td><td><code>string | null</code></td><td><code>"bikescout_heuristic"</code></td><td>Classification system used for the category.</td></tr>
+                        <tr><td><code>category_system</code></td><td><code>string | null</code></td><td><code>"bikescout.race.climb.v1"</code></td><td>Versioned BikeScout climb heuristic; distinct from terrain FIETS and not official UCI categorization.</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -1745,6 +1764,8 @@
                         <tr><td><code>est_vam</code></td><td><code>int</code></td><td>-</td><td>Vertical Ascent Meters per hour (VAM) prediction.</td></tr>
                         <tr><td><code>target_wkg</code></td><td><code>float</code></td><td>-</td><td>Required Power-to-Weight ratio (W/kg) for the baseline simulation.</td></tr>
                         <tr><td><code>weather_adjusted_wkg</code></td><td><code>float</code></td><td>-</td><td>W/kg requirement adjusted for wind resistance and air density.</td></tr>
+                        <tr><td><code>simulation_basis</code></td><td><code>string | null</code></td><td><code>null</code></td><td>Explicit label describing the coarse simulation model.</td></tr>
+                        <tr><td><code>confidence</code></td><td><code>string | null</code></td><td><code>null</code></td><td>Confidence level for the coarse climb simulation.</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -1848,6 +1869,9 @@
                         <tr><td><code>weather</code></td><td><code>list[WeatherSnapshot] | null</code></td><td><code>null</code></td><td>Hourly weather forecast snapshots for the mission duration.</td></tr>
                         <tr><td><code>mud_risk</code></td><td><code>MudRiskAnalysis | null</code></td><td><code>null</code></td><td>Technical analysis of soil saturation and trail rideability.</td></tr>
                         <tr><td><code>max_temp_detected</code></td><td><code>string</code></td><td>-</td><td>The peak temperature identified within the activity window.</td></tr>
+                        <tr><td><code>day_temp_max</code></td><td><code>string | null</code></td><td><code>null</code></td><td>Full-day peak temperature, kept separate from the window maximum.</td></tr>
+                        <tr><td><code>max_temp_basis</code></td><td><code>string | null</code></td><td><code>null</code></td><td>Basis of max_temp_detected: <code>ride_window</code>, <code>day_fallback</code> or <code>unavailable</code>.</td></tr>
+                        <tr><td><code>weather_window</code></td><td><code>dict[string, any] | null</code></td><td><code>null</code></td><td>Inclusive ride-window hours and the basis used to resolve them.</td></tr>
                         <tr><td><code>safety_advice</code></td><td><code>SafetyAdvice | null</code></td><td><code>null</code></td><td>Critical safety briefing including gear recommendations and wind risk.</td></tr>
                         </tbody>
                     </table>
@@ -2210,6 +2234,7 @@
                         <tr><td><code>elevation_uncertainty</code></td><td><code>string | null</code></td><td><code>null</code></td><td>Explanation of which elevation samples are estimates.</td></tr>
                         <tr><td><code>elevation_error</code></td><td><code>string | null</code></td><td><code>null</code></td><td>Reason why the elevation profile was omitted.</td></tr>
                         <tr><td><code>nutrition_error</code></td><td><code>string | null</code></td><td><code>null</code></td><td>Reason why the nutrition plan was omitted.</td></tr>
+                        <tr><td><code>warnings</code></td><td><code>list[object]</code></td><td><code>[]</code></td><td>Structured orchestration warnings with reason codes, sources and severity.</td></tr>
 
                         </tbody>
                     </table>

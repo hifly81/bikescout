@@ -46,6 +46,19 @@ MODEL_BASIS = (
     "not calibrated against field pressure measurements."
 )
 MODEL_CONFIDENCE = "low"
+CALIBRATION_NOTE = (
+    "Heuristic, uncalibrated pressures. Verify with a field pressure test; bounds are "
+    "conservative discipline-level guards, not tire-manufacturer limits."
+)
+# Conservative discipline-level guards; inputs outside these ranges are clamped.
+PRESSURE_BOUNDS_PSI: dict[str, tuple[float, float]] = {
+    "road": (40.0, 120.0),
+    "gravel": (18.0, 80.0),
+    "mtb": (12.0, 55.0),
+    "e-mtb": (14.0, 60.0),
+    "enduro": (14.0, 60.0),
+}
+DEFAULT_PRESSURE_BOUNDS_PSI = (12.0, 120.0)
 # Approximate bike mass used to convert rider mass into total system load.
 BIKE_MASS_KG: dict[str, float] = {
     "road": 9.0,
@@ -450,8 +463,19 @@ class BikeSetupService:
         else:
             knob_choice = "All-Terrain / Trail"
 
-        psi_front = self._round_pressure(target_front_psi)
-        psi_rear = self._round_pressure(target_rear_psi)
+        min_psi, max_psi = PRESSURE_BOUNDS_PSI.get(
+            normalized_bike_type, DEFAULT_PRESSURE_BOUNDS_PSI
+        )
+        bounded_front = min(max(target_front_psi, min_psi), max_psi)
+        bounded_rear = min(max(target_rear_psi, min_psi), max_psi)
+        if bounded_front != target_front_psi or bounded_rear != target_rear_psi:
+            warnings.append(
+                f"Pressure clamped to conservative {min_psi:.0f}-{max_psi:.0f} PSI bounds; "
+                "validate with a field pressure test."
+            )
+
+        psi_front = self._round_pressure(bounded_front)
+        psi_rear = self._round_pressure(bounded_rear)
         bar_front = round(psi_front * BAR_PER_PSI, 2)
         bar_rear = round(psi_rear * BAR_PER_PSI, 2)
 
@@ -478,6 +502,8 @@ class BikeSetupService:
             warnings=warnings,
             confidence=MODEL_CONFIDENCE,
             model_basis=MODEL_BASIS,
+            pressure_bounds_psi={"min_psi": min_psi, "max_psi": max_psi},
+            calibration_note=CALIBRATION_NOTE,
             tactical_display=tactical_display,
         )
 

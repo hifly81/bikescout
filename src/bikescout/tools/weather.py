@@ -20,7 +20,7 @@ import math
 import zoneinfo
 from dataclasses import dataclass
 from datetime import date, datetime, time
-from typing import Any, Dict
+from typing import Any, Dict, Literal
 
 import requests
 from timezonefinder import TimezoneFinder
@@ -236,6 +236,11 @@ class WeatherService:
                     "wind_direction": hourly["winddirection_10m"][ref_idx],
                     "reference_hour_local": f"{reference_hour:02d}:00",
                     "temp_max": max(hourly["temperature_2m"]),
+                    "day_temp_max": max(hourly["temperature_2m"]),
+                    "window_temp_max": None,
+                    "window_temp_min": None,
+                    "window_rain_total_mm": None,
+                    "temperature_basis": "full_day",
                     "weather_code": weather_code,
                     "condition": condition,
                 },
@@ -490,43 +495,158 @@ def get_weather_forecast(
     )
 
 
-def apply_weather_windowing(weather_data: Dict, start: int, end: int) -> Dict:
-    """Restrict the forecast to a ride window and recompute its safety verdict."""
-    filtered_forecast = []
-    window_temps, window_winds, window_dirs = [], [], []
+def _normalize_window_hour(value: Any, name: str) -> int:
+    """Coerce a ride-window boundary to an integer hour in 0..23."""
+    try:
+        hour = int(value)
+    except (TypeError, ValueError) as exc:
+        raise WeatherDataError(f"{name} must be an integer between 0 and 23") from exc
+    if not 0 <= hour <= 23:
+        raise WeatherDataError(f"{name} must be between 0 and 23")
+    return hour
 
-    if "reference_conditions" not in weather_data:
-        weather_data["reference_conditions"] = {}
+
+def apply_weather_windowing(weather_data: Dict, start: int, end: int) -> Dict:
+    """Restrict the forecast to a ride window and recompute window extremes.
+
+    Day-level maxima are preserved in ``day_temp_max``; ``temp_max`` becomes the
+    maximum inside the window so downstream consumers never report the daily
+    peak as a mission-window peak. The safety verdict is rebuilt from the same
+    filtered hours.
+
+    Args:
+        weather_data: Full-day weather payload from ``get_weather_forecast``.
+        start: First included hour (inclusive, 0-23).
+        end: Last included hour (inclusive, 0-23).
+
+    Returns:
+        The same payload mutated to describe the ride window only.
+
+    Raises:
+        WeatherDataError: When a boundary is invalid or ``end`` precedes ``start``.
+    """
+    window_start = _normalize_window_hour(start, "start")
+    window_end = _normalize_window_hour(end, "end")
+    if window_end < window_start:
+        raise WeatherDataError("end hour must not precede start hour")
+
+    filtered_forecast = []
+    window_temps, window_winds, window_dirs, window_rain = [], [], [], []
+
+    ref = weather_data.setdefault("reference_conditions", {})
+    if ref.get("day_temp_max") is None:
+        ref["day_temp_max"] = ref.get("temp_max")
 
     for hour_info in weather_data.get("tactical_forecast", []):
         try:
-            h_int = int(hour_info["time"].split(":")[0])
-            if start <= h_int <= end:
+            h_int = int(str(hour_info["time"]).split(":")[0])
+            if window_start <= h_int <= window_end:
                 filtered_forecast.append(hour_info)
 
                 t_val = float(str(hour_info["temp"]).strip())
                 w_val = float(str(hour_info["wind"]).strip())
                 w_dir_str = str(hour_info.get("wind_direction", "0")).strip()
                 w_dir = float(w_dir_str)
+                rain_val = WeatherService._coerce_float(hour_info.get("rain_mm"), 0.0)
 
                 window_temps.append(t_val)
                 window_winds.append(w_val)
                 window_dirs.append(w_dir)
-        except (ValueError, KeyError):
+                window_rain.append(rain_val)
+        except (ValueError, KeyError, TypeError):
             continue
 
     if window_temps:
+        window_temp_max = round(max(window_temps), 1)
         mean_direction, ambiguous = WeatherService._circular_mean_degrees(window_dirs)
-        weather_data["reference_conditions"].update(
+        ref.update(
             {
                 "temp": round(sum(window_temps) / len(window_temps), 1),
+                "temp_max": window_temp_max,
+                "window_temp_max": window_temp_max,
+                "window_temp_min": round(min(window_temps), 1),
                 "wind_speed": round(sum(window_winds) / len(window_winds), 1),
                 "wind_dir_degrees": mean_direction,
                 "wind_direction_ambiguous": ambiguous,
-                "reference_hour": f"Calculated window {start:02d}-{end:02d}",
+                "window_rain_total_mm": round(sum(window_rain), 1),
+                "temperature_basis": "ride_window",
+                "reference_hour": f"Calculated window {window_start:02d}-{window_end:02d}",
+            }
+        )
+    else:
+        ref.update(
+            {
+                "temp_max": None,
+                "window_temp_max": None,
+                "window_temp_min": None,
+                "window_rain_total_mm": 0.0,
+                "temperature_basis": "ride_window_unavailable",
+                "reference_hour": f"Calculated window {window_start:02d}-{window_end:02d}",
             }
         )
 
     weather_data["tactical_forecast"] = filtered_forecast
+    metadata = weather_data.setdefault("metadata", {})
+    metadata["analysis_scope"] = "ride_window"
+    metadata["weather_window"] = {"start": window_start, "end": window_end}
     weather_data["safety_advice"] = WeatherService._worst_case_safety_advice(filtered_forecast)
     return weather_data
+
+
+def ride_window_temperature(
+    weather_data: dict[str, Any],
+    duration_hours: float,
+    *,
+    start_hour: int | None = None,
+    end_hour: int | None = None,
+) -> tuple[float, Literal["ride_window", "reference_fallback", "default"]]:
+    """Select the peak temperature inside a ride window, never the day peak.
+
+    Args:
+        weather_data: Weather payload (full day or already windowed).
+        duration_hours: Planned duration used to bound the window when no
+            explicit boundaries are supplied.
+        start_hour: Optional explicit inclusive start hour.
+        end_hour: Optional explicit inclusive end hour.
+
+    Returns:
+        Temperature in °C and a basis label for provenance.
+    """
+    metadata = weather_data.get("metadata") or {}
+    resolved_start = start_hour
+    if resolved_start is None:
+        start_label = str(metadata.get("target_time_local") or "")
+        try:
+            resolved_start = int(start_label.split(":")[0])
+        except (ValueError, IndexError):
+            resolved_start = 9
+    resolved_start = max(0, min(23, int(resolved_start)))
+
+    resolved_end = end_hour
+    if resolved_end is None:
+        try:
+            window_hours = max(1, min(24, math.ceil(float(duration_hours))))
+        except (TypeError, ValueError):
+            window_hours = 1
+        resolved_end = min(23, resolved_start + window_hours - 1)
+    resolved_end = max(resolved_start, min(23, int(resolved_end)))
+
+    window_temps: list[float] = []
+    for entry in weather_data.get("tactical_forecast") or []:
+        try:
+            hour = int(str(entry["time"]).split(":")[0])
+            temp = float(str(entry["temp"]).replace("°C", "").strip())
+        except (ValueError, KeyError, TypeError):
+            continue
+        if resolved_start <= hour <= resolved_end:
+            window_temps.append(temp)
+    if window_temps:
+        return max(window_temps), "ride_window"
+
+    reference = weather_data.get("reference_conditions") or {}
+    for key in ("window_temp_max", "temp_max", "temp"):
+        try:
+            return float(reference[key]), "reference_fallback"
+        except (KeyError, TypeError, ValueError):
+            continue
+    return 20.0, "default"

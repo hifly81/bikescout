@@ -377,11 +377,13 @@ def test_cleanup_old_png_files_removes_stale_files(service):
     storage_dir = service.storage_dir
     storage_dir.mkdir(parents=True, exist_ok=True)
 
-    stale = storage_dir / "old.png"
-    fresh = storage_dir / "new.png"
+    stale = storage_dir / "tactical_map_old.png"
+    owned_fresh = storage_dir / "tactical_map_new.png"
+    unrelated = storage_dir / "external_photo.png"
 
     stale.write_bytes(b"x")
-    fresh.write_bytes(b"y")
+    owned_fresh.write_bytes(b"y")
+    unrelated.write_bytes(b"z")
 
     old_time = time.time() - (service.config.cleanup_max_age_seconds + 50)
     os.utime(stale, (old_time, old_time))
@@ -389,7 +391,8 @@ def test_cleanup_old_png_files_removes_stale_files(service):
     service.cleanup_old_png_files(storage_dir)
 
     assert not stale.exists()
-    assert fresh.exists()
+    assert owned_fresh.exists()
+    assert unrelated.exists()
 
 
 def test_cleanup_old_png_files_ignores_non_png(service):
@@ -408,7 +411,7 @@ def test_cleanup_old_png_files_ignores_oserror(service, monkeypatch):
     storage_dir = service.storage_dir
     storage_dir.mkdir(parents=True, exist_ok=True)
 
-    target = storage_dir / "old.png"
+    target = storage_dir / "tactical_map_old.png"
     target.write_bytes(b"x")
 
     old_time = time.time() - (service.config.cleanup_max_age_seconds + 100)
@@ -417,7 +420,7 @@ def test_cleanup_old_png_files_ignores_oserror(service, monkeypatch):
     original_unlink = Path.unlink
 
     def fake_unlink(self):
-        if self.name == "old.png":
+        if self.name == "tactical_map_old.png":
             raise OSError("cannot delete")
         return original_unlink(self)
 

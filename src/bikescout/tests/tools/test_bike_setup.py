@@ -24,6 +24,7 @@ from bikescout.tools.bike_setup import (
     BikeSetupConfig,
     BikeSetupService,
     BikeSetupValidationError,
+    PRESSURE_BOUNDS_PSI,
     analyze_compatibility,
     get_tire_setup,
 )
@@ -302,6 +303,22 @@ def test_get_tire_setup_wheel_labels(service, bike_type, tire_size, expected_lab
 
     assert setup.wheel_label == expected_label
     assert setup.tire_width_mm == expected_width
+
+
+def test_get_tire_setup_clamps_to_physical_bounds_and_documents_calibration(service):
+    low, high = PRESSURE_BOUNDS_PSI["mtb"]
+
+    setup = service.get_tire_setup(
+        "mtb", "29", mud_index=1.0, rider_weight_kg=30.0, tire_width_mm=65
+    )
+
+    assert setup.psi_front >= low
+    assert setup.psi_rear >= low
+    assert setup.psi_front <= high
+    assert setup.psi_rear <= high
+    assert setup.pressure_bounds_psi == {"min_psi": low, "max_psi": high}
+    assert "field pressure test" in setup.calibration_note
+    assert any("Pressure clamped" in warning for warning in setup.warnings)
 
 
 def test_get_tire_setup_mud_flotation(service):

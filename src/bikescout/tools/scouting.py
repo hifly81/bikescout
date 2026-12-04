@@ -88,6 +88,10 @@ _OFFROAD_SURFACE_TOKENS = (
 )
 _OFFROAD_PENALTY_M = 4000.0
 _OFFROAD_TARGET_SHARE = 0.6
+_DISTANCE_TOLERANCE_PENALTY_PER_M = 20.0
+_MIN_ROUND_TRIP_LENGTH_M = 3000.0
+_MAX_ROUND_TRIP_LENGTH_M = 60000.0
+_MIN_ROUND_TRIP_LENGTH_CHANGE_M = 250.0
 
 
 def calculate_detailed_difficulty(
@@ -652,6 +656,23 @@ class TrailScoutService:
                     "data_confidence", terrain.get("data_confidence")
                 )
 
+            if dest_latitude is None and dest_longitude is None:
+                lower_km, upper_km, flex_percent = self._distance_tolerance_bounds(mission)
+                reported_km = float(dist_km)
+                if reported_km < lower_km or reported_km > upper_km:
+                    target_km = float(getattr(mission, "total_length_km", 0) or 0)
+                    response_payload["warnings"].append(
+                        self._warning(
+                            "distance_tolerance_exceeded",
+                            f"Routing reported {reported_km:.2f} km for a "
+                            f"{target_km:g} km target; allowed range "
+                            f"{lower_km:.1f}–{upper_km:.1f} km (±{flex_percent}%). "
+                            "Alternative seeds and a length calibration were tried; "
+                            "none matched the requested tolerance.",
+                            "routing",
+                        )
+                    )
+
             nutrition_max_temp: float | None = None
             nutrition_temp_basis = "unavailable"
             if include_weather and weather_report is not None:
@@ -1087,10 +1108,57 @@ class TrailScoutService:
             anchor_distance_m = TrailScoutService._distance_to_anchor_m(route_data, anchor)
 
         score = (distance_error_km * distance_weight * 1000.0) + (anchor_distance_m * anchor_weight)
+
+        lower_km, upper_km, _ = TrailScoutService._distance_tolerance_bounds(mission)
+        outside_km = max(0.0, lower_km - actual_km, actual_km - upper_km)
+        score += outside_km * _DISTANCE_TOLERANCE_PENALTY_PER_M
+
         if TrailScoutService._prefers_offroad(mission, bike):
             offroad_share = TrailScoutService._offroad_share_from_route(route_data)
             score += (1.0 - offroad_share) * _OFFROAD_PENALTY_M
         return score
+
+    @staticmethod
+    def _distance_tolerance_bounds(mission) -> tuple[float, float, int]:
+        """Return the allowed distance range for a round trip, in kilometers."""
+        target_km = float(getattr(mission, "total_length_km", 0) or 0)
+        flex_percent = max(0, min(30, int(getattr(mission, "distance_flex_percent", 10))))
+        delta_km = target_km * flex_percent / 100.0
+        return max(0.0, target_km - delta_km), target_km + delta_km, flex_percent
+
+    @staticmethod
+    def _route_within_distance_tolerance(route_data, mission) -> bool:
+        """Check a returned route against the documented distance tolerance."""
+        lower_km, upper_km, _ = TrailScoutService._distance_tolerance_bounds(mission)
+        actual_km = TrailScoutService._extract_route_distance_km(route_data)
+        return lower_km <= actual_km <= upper_km
+
+    @staticmethod
+    def _calibrated_round_trip_length_m(payload: dict, mission, route_data) -> float | None:
+        """Scale the requested round-trip length toward the observed distance.
+
+        ORS ``round_trip.length`` is approximate. When the best candidate is far
+        from the target, the observed ratio gives a better request for a retry.
+        Returns ``None`` when no useful calibration is possible.
+        """
+        round_trip_options = (payload.get("options") or {}).get("round_trip") or {}
+        try:
+            length_m = float(round_trip_options.get("length") or 0)
+        except (TypeError, ValueError):
+            length_m = 0.0
+        actual_km = TrailScoutService._extract_route_distance_km(route_data)
+        target_km = float(getattr(mission, "total_length_km", 0) or 0)
+        if length_m <= 0 or actual_km <= 0 or target_km <= 0:
+            return None
+
+        calibrated_m = length_m * target_km / actual_km
+        calibrated_m = max(
+            _MIN_ROUND_TRIP_LENGTH_M,
+            min(_MAX_ROUND_TRIP_LENGTH_M, calibrated_m),
+        )
+        if abs(calibrated_m - length_m) < _MIN_ROUND_TRIP_LENGTH_CHANGE_M:
+            return None
+        return calibrated_m
 
     @staticmethod
     def _normalize_profile(profile: Any, bike: BikeSetup | None = None) -> str:
@@ -1142,7 +1210,61 @@ class TrailScoutService:
         base_seed = int(getattr(mission, "seed", 42) or 42)
 
         if not anchor:
-            return self._request_route_candidate(api_key, mission, payload, bike=bike)
+            first_data = self._request_route_candidate(api_key, mission, payload, bike=bike)
+            if "round_trip" not in (payload.get("options") or {}):
+                return first_data
+            if self._route_within_distance_tolerance(first_data, mission):
+                return first_data
+
+            best_data = first_data
+            best_score = self._route_candidate_score(first_data, mission, None, bike)
+            for seed_offset in (17, 43):
+                candidate = dict(payload)
+                candidate_options = dict(candidate.get("options", {}))
+                round_trip = dict(candidate_options.get("round_trip", {}))
+                round_trip["seed"] = base_seed + seed_offset
+                candidate_options["round_trip"] = round_trip
+                candidate["options"] = candidate_options
+                try:
+                    route_data = self._request_route_candidate(
+                        api_key, mission, candidate, bike=bike
+                    )
+                    score = self._route_candidate_score(route_data, mission, None, bike)
+                except Exception:
+                    continue
+                if score < best_score:
+                    best_score = score
+                    best_data = route_data
+
+            if self._route_within_distance_tolerance(best_data, mission):
+                return best_data
+
+            # ORS round_trip distances are approximate and vary widely with
+            # seed, so scale the requested length once and retry the seeds.
+            calibrated_m = self._calibrated_round_trip_length_m(payload, mission, best_data)
+            if calibrated_m is None:
+                return best_data
+
+            for seed_offset in (0, 17, 43):
+                candidate = dict(payload)
+                candidate_options = dict(candidate.get("options", {}))
+                round_trip = dict(candidate_options.get("round_trip", {}))
+                round_trip["seed"] = base_seed + seed_offset
+                round_trip["length"] = round(calibrated_m)
+                candidate_options["round_trip"] = round_trip
+                candidate["options"] = candidate_options
+                try:
+                    route_data = self._request_route_candidate(
+                        api_key, mission, candidate, bike=bike
+                    )
+                    score = self._route_candidate_score(route_data, mission, None, bike)
+                except Exception:
+                    continue
+                if score < best_score:
+                    best_score = score
+                    best_data = route_data
+
+            return best_data
 
         candidate_payloads = []
         for seed_offset in (0, 17, 43):
@@ -1176,11 +1298,13 @@ class TrailScoutService:
 
     @staticmethod
     def _routing_payload(latitude, longitude, mission, dest_latitude, dest_longitude):
+        avoid_options = {"avoid_features": ["ferries"]}
         if dest_latitude is not None and dest_longitude is not None:
             return {
                 "coordinates": [[longitude, latitude], [dest_longitude, dest_latitude]],
                 "elevation": "true",
                 "extra_info": ["surface", "steepness"],
+                "options": dict(avoid_options),
             }
 
         effective_length_m = TrailScoutService._effective_round_trip_length_m(mission)
@@ -1198,6 +1322,7 @@ class TrailScoutService:
             "coordinates": [[longitude, latitude]],
             "options": {
                 "round_trip": round_trip_options,
+                **avoid_options,
             },
             "elevation": "true",
             "extra_info": ["surface", "steepness"],

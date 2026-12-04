@@ -81,6 +81,9 @@ You can ask **BikeScout** complex, multi-step requests. It combines real-time da
 ### 🏁 Post-Ride Analysis & Terrain Truth
 * *"Analyze my ride from 2026-04-12. Compare my average speed with the Mud Risk at that time and tell me if the terrain conditions were the reason for my slow pace."*
 
+### Ride Log
+Successful guided and chat missions are stored locally in `~/.bikescout/ride_log.sqlite`. Open the **Ride Log** tab to reopen a saved route, rate how well it matched, and record post-ride feedback. Chat Planner feedback is linked to the original Langfuse trace when tracing is enabled; feedback otherwise stays local.
+
 ---
 
 ## How BikeScout compares
@@ -114,7 +117,49 @@ Contributions are what make the open-source community such an amazing place to l
    - Push the branch (`git push -u origin feature/AmazingFeature`) and open a Pull Request describing the change and the checks you ran.
    - Discuss changes to public MCP tool signatures, tool names or Streamlit session keys in an issue before opening the PR.
 
-Development setup: `uv sync --extra test --extra dev`. Set `ORS_API_KEY` in a local, untracked `.env` — never in committed client configs.
+### Development setup
+
+Install the test, development and optional observability extras:
+
+```bash
+uv sync --extra test --extra dev --extra observability
+```
+
+Create the local environment file:
+
+```bash
+cp .env.example .env
+```
+
+Fill in the values you need; never commit `.env` or client configs containing keys:
+
+```dotenv
+# Required for routing, geocoding and POIs
+ORS_API_KEY=your_ors_key_here
+
+# Optional Langfuse tracing for the Chat Planner
+LANGFUSE_PUBLIC_KEY=pk-lf-...
+LANGFUSE_SECRET_KEY=sk-lf-...
+LANGFUSE_BASE_URL=https://cloud.langfuse.com
+BIKESCOUT_LANGFUSE_ENABLED=1
+
+# Optional Ride Log location
+BIKESCOUT_RIDE_LOG_PATH=~/.bikescout/ride_log.sqlite
+```
+
+#### Run the GUI
+
+```bash
+uv run streamlit run src/bikescout/app.py
+```
+
+Optional Streamlit flags:
+
+```bash
+uv run streamlit run src/bikescout/app.py --server.headless true --server.port 8501
+```
+
+Langfuse tracing covers the Chat Planner; set `BIKESCOUT_LANGFUSE_ENABLED=0` to disable it. Without the `observability` extra or the Langfuse keys, tracing degrades to a no-op. The Ride Log defaults to `~/.bikescout/ride_log.sqlite`; set `BIKESCOUT_RIDE_LOG_PATH` to use another local path.
 
 ### Coding Standards
 - Please follow [PEP 8](https://peps.python.org/pep-0008/) for Python code.

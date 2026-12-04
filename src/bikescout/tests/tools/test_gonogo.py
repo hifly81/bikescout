@@ -20,7 +20,12 @@ from unittest.mock import patch
 
 import pytest
 
-from bikescout.tools.gonogo import _duration_slots, calculate_ride_windows, _clean_weather_value
+from bikescout.tools.gonogo import (
+    _duration_slots,
+    calculate_ride_windows,
+    _clean_weather_value,
+    explain_verdict,
+)
 
 
 class TestPlanner:
@@ -87,6 +92,44 @@ class TestPlanner:
 
     @patch("bikescout.tools.gonogo.get_weather_forecast")
     @patch("bikescout.tools.gonogo.get_mud_risk_analysis")
+    def test_no_go_report_explains_the_reason(self, mock_mud, mock_weather):
+        mock_weather.return_value = {
+            "status": "Success",
+            "tactical_forecast": [
+                {"time": f"{h:02d}:00", "rain_prob": 88, "wind": 2, "temp": 13} for h in range(24)
+            ],
+        }
+        mock_mud.return_value = {
+            "status": "Success",
+            "tactical_analysis": {"mud_risk_numeric": 38.55},
+        }
+
+        result = calculate_ride_windows(45.0, 9.0, ride_duration_hours=2, surface_type="dirt")
+
+        message = result["planner_report"]["environmental_briefing"]["message"]
+        assert result["planner_report"]["verdict"] == "NO-GO"
+        assert message.startswith("No-Go:")
+        assert "rain probability averages 88%" in message
+        assert "mud index is 38.55 mm" in message
+
+    @patch("bikescout.tools.gonogo.get_weather_forecast")
+    @patch("bikescout.tools.gonogo.get_mud_risk_analysis")
+    def test_go_report_explains_the_reason(self, mock_mud, mock_weather, mock_weather_data):
+        mock_weather.return_value = mock_weather_data
+        mock_mud.return_value = {
+            "status": "Success",
+            "tactical_analysis": {"mud_risk_numeric": 0.0},
+        }
+
+        result = calculate_ride_windows(41.9, 12.4, ride_duration_hours=2, surface_type="asphalt")
+
+        message = result["planner_report"]["environmental_briefing"]["message"]
+        assert result["planner_report"]["verdict"] == "GO"
+        assert message.startswith("Go:")
+        assert "no scored factor exceeds the comfort limits" in message
+
+    @patch("bikescout.tools.gonogo.get_weather_forecast")
+    @patch("bikescout.tools.gonogo.get_mud_risk_analysis")
     def test_mud_penalty_is_applied(self, mock_mud, mock_weather, mock_weather_data):
         mock_weather.return_value = mock_weather_data
         mock_mud.return_value = {
@@ -149,6 +192,47 @@ class TestPlanner:
         assert _clean_weather_value("15 km/h") == 15.0
         assert _clean_weather_value(None) == 0.0
         assert _clean_weather_value("Invalid") == 0.0
+
+    def test_explain_verdict_accepts_serialized_briefing(self):
+        message = explain_verdict(
+            "NO-GO",
+            {
+                "rain_avg": "88%",
+                "wind_max": "50 km/h",
+                "temp_avg": "2°C",
+                "mud_score_mm": 20.0,
+                "mud_available": True,
+            },
+            surface_type="dirt",
+        )
+
+        assert message.startswith("No-Go:")
+        assert "rain probability averages 88%" in message
+        assert "wind peaks at 50 km/h" in message
+        assert "below the 10°C comfort threshold" in message
+        assert "mud index is 20.00 mm" in message
+
+    def test_explain_verdict_ignores_mud_on_asphalt(self):
+        message = explain_verdict(
+            "GO",
+            {
+                "rain_avg": "0%",
+                "wind_max": "5 km/h",
+                "temp_avg": "20°C",
+                "mud_score_mm": 12.0,
+                "mud_available": False,
+            },
+            surface_type="asphalt",
+        )
+
+        assert "mud" not in message.lower()
+
+    def test_explain_verdict_does_not_invent_missing_values(self):
+        message = explain_verdict("NO-GO", {}, surface_type="asphalt")
+
+        assert "freezing" not in message.lower()
+        assert "rain probability" not in message.lower()
+        assert message.startswith("No-Go:")
 
     @patch("bikescout.tools.gonogo.sun")
     @patch("bikescout.tools.gonogo.get_weather_forecast")

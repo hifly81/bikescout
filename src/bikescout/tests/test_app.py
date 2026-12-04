@@ -17,12 +17,50 @@
 from __future__ import annotations
 
 import base64
+import json
+import os
+from contextlib import contextmanager
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from streamlit.testing.v1 import AppTest
+
+import bikescout.mcp_server as mcp_server
+from bikescout import ride_log
+
+
+class SpyTrace:
+    """Records observability calls without contacting Langfuse."""
+
+    def __init__(self) -> None:
+        self.normalizations: list[tuple[dict, dict]] = []
+        self.decisions: list[dict] = []
+        self.tool_calls: list[dict] = []
+        self.output: object = None
+
+    @contextmanager
+    def llm_generation(self, **kwargs):
+        yield SimpleNamespace(output=None, usage=None)
+
+    @contextmanager
+    def tool_call(self, **kwargs):
+        record = SimpleNamespace(output=None)
+        self.tool_calls.append(kwargs)
+        yield record
+
+    def record_normalization(self, raw_args, effective_args) -> None:
+        self.normalizations.append((dict(raw_args), dict(effective_args)))
+
+    def record_decision(self, *, warnings, gonogo, gonogo_error) -> None:
+        self.decisions.append(
+            {"warnings": warnings, "gonogo": gonogo, "gonogo_error": gonogo_error}
+        )
+
+    def set_output(self, output) -> None:
+        self.output = output
+
 
 APP_PATH = Path(__file__).resolve().parent.parent / "app.py"
 PNG_1PX = base64.b64decode(
@@ -61,6 +99,184 @@ class TestAppScript:
         assert not at.exception
         assert any("GPX tactical audit" in m.value for m in at.markdown)
 
+    def test_ride_log_tab_shows_empty_state(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        at = AppTest.from_file(str(APP_PATH))
+        at.session_state["workspace_tab_selector"] = "Ride Log"
+        at.run()
+        assert not at.exception
+        assert any("No planned rides yet" in m.value for m in at.markdown)
+
+    def test_ride_log_tab_renders_saved_ride_and_feedback_form(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        ride_id = ride_log.save_ride(
+            prompt="30 km MTB loop near Trento",
+            briefing="Mission briefing",
+            result={
+                "status": "Success",
+                "info": {
+                    "route_type": "Round Trip",
+                    "distance_km": 30.0,
+                    "ascent_m": 620,
+                    "difficulty": "Moderate",
+                },
+                "warnings": [],
+            },
+            location_name="Trento",
+            bike_type="mtb",
+            route_mode="loop",
+            verdict="GO",
+            trace_id="trace-ride",
+        )
+
+        at = AppTest.from_file(str(APP_PATH))
+        at.session_state["workspace_tab_selector"] = "Ride Log"
+        at.run()
+
+        assert not at.exception
+        selected_label = at.selectbox(key="ride_log_selector").value
+        assert selected_label is not None
+        assert selected_label.startswith(f"#{ride_id}")
+        assert any("Trento" in m.value for m in at.markdown)
+        assert at.segmented_control(key=f"ride_feedback_route_fit_{ride_id}")
+        assert at.feedback(key=f"ride_feedback_rating_{ride_id}")
+
+        at.segmented_control(key=f"ride_feedback_route_fit_{ride_id}").set_value("matched")
+        at.segmented_control(key=f"ride_feedback_conditions_{ride_id}").set_value("as_forecast")
+        at.segmented_control(key=f"ride_feedback_fueling_{ride_id}").set_value("right")
+        at.feedback(key=f"ride_feedback_rating_{ride_id}").set_value(4)
+        at.text_area(key=f"ride_feedback_note_{ride_id}").set_value("Great ride.")
+        at.form_submit_button[0].click().run()
+
+        assert not at.exception
+        feedback = ride_log.get_feedback(ride_id)
+        assert feedback is not None
+        assert feedback["verdict_accuracy"] == pytest.approx(1.0)
+        assert feedback["rating"] == 5
+        assert feedback["note"] == "Great ride."
+        assert feedback["scores_synced"] == 0
+        assert any("Feedback saved locally" in message.value for message in at.success)
+
+    def test_missing_ors_key_disables_chat_and_actions(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("ORS_API_KEY", raising=False)
+        monkeypatch.setattr(mcp_server, "ORS_API_KEY", None)
+        at = AppTest.from_file(str(APP_PATH)).run()
+
+        assert not at.exception
+        assert any("OpenRouteService key is not set" in w.value for w in at.warning)
+        assert at.form_submit_button[0].disabled
+
+        at.session_state["workspace_tab_selector"] = "Chat Planner"
+        at.run()
+        assert not at.exception
+        assert any("OpenRouteService key is not set" in w.value for w in at.warning)
+        assert at.chat_input[0].disabled
+        example_button = next(b for b in at.button if b.key == "use_chat_example")
+        assert example_button.disabled
+
+        at.session_state["workspace_tab_selector"] = "GPX Audit"
+        at.run()
+        assert not at.exception
+        assert any("OpenRouteService key is not set" in w.value for w in at.warning)
+        assert at.form_submit_button[0].disabled
+
+    def test_ors_key_enables_chat_and_actions(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ORS_API_KEY", "test-key")
+        at = AppTest.from_file(str(APP_PATH)).run()
+
+        assert not at.exception
+        assert not at.form_submit_button[0].disabled
+        assert not any("OpenRouteService key is not set" in w.value for w in at.warning)
+
+        at.session_state["workspace_tab_selector"] = "Chat Planner"
+        at.run()
+        assert not at.exception
+        assert not at.chat_input[0].disabled
+
+        at.session_state["workspace_tab_selector"] = "GPX Audit"
+        at.run()
+        assert not at.exception
+        assert not at.form_submit_button[0].disabled
+
+    def test_sidebar_ors_key_updates_routing_and_actions(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("ORS_API_KEY", raising=False)
+        monkeypatch.setattr(mcp_server, "ORS_API_KEY", None)
+        at = AppTest.from_file(str(APP_PATH)).run()
+        assert at.form_submit_button[0].disabled
+
+        at.sidebar.text_input[0].set_value("sidebar-key").run()
+        assert not at.exception
+        assert mcp_server.ORS_API_KEY == "sidebar-key"
+        assert os.getenv("ORS_API_KEY") == "sidebar-key"
+        assert not at.form_submit_button[0].disabled
+
+        at.sidebar.text_input[0].set_value("").run()
+        assert not at.exception
+        assert mcp_server.ORS_API_KEY is None
+        assert os.getenv("ORS_API_KEY") is None
+        assert at.form_submit_button[0].disabled
+
+    def test_gpx_audit_shows_weather_and_model_provenance(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ORS_API_KEY", "test-key")
+        result = {
+            "status": "Success",
+            "track_metrics": {"distance_km": 42.0, "total_ascent": 900, "max_altitude": 1800.0},
+            "planning_tools": {
+                "weather_forecast": {
+                    "safety_advice": {"status": "Stable", "message": "Good conditions."},
+                    "reference_conditions": {
+                        "condition": "Clear",
+                        "reference_hour_local": "09:00",
+                        "day_temp_max": 24.0,
+                        "window_temp_min": 12.0,
+                        "window_temp_max": 20.0,
+                        "window_rain_total_mm": 0.4,
+                        "temperature_basis": "ride_window",
+                    },
+                },
+            },
+            "climb_analysis": [
+                {
+                    "km_start": 12.0,
+                    "dist_km": 3.2,
+                    "avg_grade": 7.5,
+                    "category": "Cat 2",
+                    "category_system": "bikescout.race.climb.v1",
+                }
+            ],
+            "performance_simulation": [
+                {
+                    "climb": "Climb @ km 12.0 (Cat 2)",
+                    "est_vam": 1100,
+                    "target_wkg": 3.4,
+                    "est_time_min": 18.2,
+                    "simulation_basis": "Coarse steady-power climb simulation",
+                    "confidence": "low",
+                }
+            ],
+        }
+        monkeypatch.setattr("bikescout.mcp_server.analyze_gpx_track", lambda **kwargs: result)
+
+        at = AppTest.from_file(str(APP_PATH))
+        at.session_state["workspace_tab_selector"] = "GPX Audit"
+        at.run()
+        assert not at.exception
+
+        at.text_input[0].set_value("/tmp/fake.gpx")
+        at.form_submit_button[0].click().run()
+
+        assert not at.exception
+        caption_values = [caption.value for caption in at.caption]
+        assert any("Ride window 12.0–20.0 °C" in value for value in caption_values)
+        assert any("Ride window rain 0.4 mm" in value for value in caption_values)
+        assert any("bikescout.race.climb.v1" in value for value in caption_values)
+        assert any("Coarse steady-power climb simulation" in value for value in caption_values)
+        assert any("bikescout.race.climb.v1" in str(table.value) for table in at.table)
+
     def test_rider_profile_fields_are_in_plan_tab(self, app_test):
         assert not any(button.key == "rider_profile_launcher" for button in app_test.sidebar.button)
         assert app_test.selectbox(key="rider_profile_fitness_level").value == "intermediate"
@@ -94,6 +310,15 @@ class TestAppScript:
 
 FAKE_MISSION_RESULT = {
     "status": "Success",
+    "target_date": "2026-11-28",
+    "warnings": [
+        {
+            "code": "weather_unavailable",
+            "message": "Weather provider did not return a usable forecast.",
+            "source": "weather",
+            "severity": "warning",
+        }
+    ],
     "info": {
         "route_type": "Round Trip",
         "distance_km": 30,
@@ -133,7 +358,12 @@ FAKE_MISSION_RESULT = {
                     ],
                 },
             },
-            "metadata": {"elevation_source": "ORS geometry elevation (offline terrain engine)"},
+            "metadata": {
+                "elevation_source": "ORS geometry elevation (offline terrain engine)",
+                "terrain_algorithm_id": "bikescout.terrain.fiets.v1",
+                "difficulty_model_id": "bikescout.scout.difficulty.v1",
+                "performance_model_id": "bikescout.scout.vam.v1",
+            },
             "surface_breakdown": [{"type": "Paved", "percentage": "60%"}],
             "mechanical_setup": {
                 "setup_details": {
@@ -151,6 +381,10 @@ FAKE_MISSION_RESULT = {
                     "knob_choice": "All-Terrain / Trail",
                     "advice": ["Tire Inserts Recommended (rear wheel first) for S3+ terrain"],
                     "warnings": [],
+                    "confidence": "low",
+                    "model_basis": "Heuristic, uncalibrated",
+                    "pressure_bounds_psi": {"min_psi": 12.0, "max_psi": 55.0},
+                    "calibration_note": "Validate with a field pressure test.",
                     "tactical_display": '29" wheels | F: 19.9 PSI | R: 25.4 PSI [Standard Setup]',
                 },
                 "compatible": True,
@@ -163,6 +397,10 @@ FAKE_MISSION_RESULT = {
             {"time": "06:00", "temp": 12, "app_temp": 12, "rain_prob": 0, "wind": 5},
             {"time": "09:00", "temp": 14, "app_temp": 14, "rain_prob": 10, "wind": 4},
         ],
+        "max_temp_detected": "18.0°C",
+        "day_temp_max": "22.0°C",
+        "max_temp_basis": "ride_window",
+        "weather_window": {"start": 9, "end": 11, "basis": "duration_aware"},
         "safety_advice": {
             "status": "Stable",
             "wind_risk_score": 3,
@@ -207,9 +445,10 @@ FAKE_MISSION_RESULT = {
 
 
 class TestPlanFlow:
-    def test_plan_tab_submit_renders_mission_results(self, tmp_path, monkeypatch):
+    def test_plan_tab_submit_renders_mission_results(self, tmp_path, monkeypatch, capsys):
         # Stub the network layer so the full plan-tab -> chat-planner flow runs offline.
         monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ORS_API_KEY", "test-key")
         fake_geo = SimpleNamespace(status="Success", lat=45.51, lon=11.90, display_name="Trento")
         monkeypatch.setattr(
             "bikescout.mcp_server.geocode_location",
@@ -227,32 +466,60 @@ class TestPlanFlow:
         assert not at.exception
 
         at.text_input(key="guided_start_location").set_value("Trento")
+        at.number_input(key="guided_weather_window_start").set_value(8)
+        at.number_input(key="guided_weather_window_end").set_value(11)
         at.form_submit_button[0].click().run()
 
         assert not at.exception
         assert at.session_state["mission_context"]["location_name"] == "Trento"
+        assert at.session_state["mission_context"]["weather_window_start_hour"] == 8
+        assert at.session_state["mission_context"]["weather_window_end_hour"] == 11
         assert "Trento" in at.session_state["mission_history"][0]
         assert at.session_state["messages"]
         assert at.session_state["messages"][-1]["role"] == "assistant"
         assert "Mission generated successfully" in at.session_state["messages"][-1]["content"]
-        assert any("TACTICAL MISSION OVERVIEW" in m.value for m in at.markdown)
+        assert not any("TACTICAL MISSION OVERVIEW" in m.value for m in at.markdown)
         assert any("Trento Fountain" in m.value for m in at.markdown)
 
         markdown_values = [m.value for m in at.markdown]
-        assert any("Max gradient" in value and "22.5%" in value for value in markdown_values)
+        assert any("bs-date-box" in value and "Analysis date" in value for value in markdown_values)
+        assert any("bs-tag-row" in value for value in markdown_values)
+        assert sum(value.count("bs-tag-chip") for value in markdown_values) >= 2
+        assert any("Reported route length" in value for value in markdown_values)
+        assert not any("Target route length" in value for value in markdown_values)
         assert any("Data confidence" in value and "82%" in value for value in markdown_values)
         assert any(
             "Technical grade" in value and "S2 - Technical" in value for value in markdown_values
         )
-        assert any("Profile points" in value and "240" in value for value in markdown_values)
 
         caption_values = [caption.value for caption in at.caption]
         assert any("Elevation source" in value for value in caption_values)
+        assert not any("weather_unavailable" in value for value in caption_values)
+        assert any("Ride window 09:00–11:00" in value for value in caption_values)
 
         expander_labels = [expander.label for expander in at.expander]
         assert "Climb list" in expander_labels
-        assert "Terrain warnings" in expander_labels
         assert "Mechanical setup" in expander_labels
+        assert not any(
+            "Engine debug" in label or "Engine response" in label or "Analysis advisories" in label
+            for label in expander_labels
+        )
+
+        technician_output = capsys.readouterr().out
+        assert "ENGINE_REQUEST" in technician_output
+        assert "ENGINE_RESPONSE" in technician_output
+        assert "ANALYSIS_ADVISORIES" in technician_output
+        assert "weather_unavailable" in technician_output
+
+        assert not any("Max gradient" in value for value in markdown_values)
+        assert not any("Profile points" in value for value in markdown_values)
+        assert not any("Terrain warnings" in value for value in expander_labels)
+        assert not any(
+            "Models:" in value or "bikescout.terrain.fiets.v1" in value for value in caption_values
+        )
+        assert not any("Bounds: 12–55 PSI" in value for value in caption_values)
+        assert not any("Model: **" in value for value in caption_values)
+        assert any("18.0°C" in value for value in markdown_values)
         assert any("F: 19.9 / R: 25.4 PSI" in value for value in markdown_values)
         assert any("Tire Inserts Recommended" in value for value in markdown_values)
 
@@ -265,6 +532,183 @@ class TestPlanFlow:
         assert climb_row["Length (km)"] == "1.80"
         assert scout_calls
         assert 3 <= scout_calls[0]["complexity"] <= 5
+        assert scout_calls[0]["weather_window_start_hour"] == 8
+        assert scout_calls[0]["weather_window_end_hour"] == 11
+
+    def test_guided_rejects_inverted_ride_window(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ORS_API_KEY", "test-key")
+        scout_calls = []
+        monkeypatch.setattr(
+            "bikescout.mcp_server.trail_scout_simple",
+            lambda **kwargs: scout_calls.append(kwargs),
+        )
+
+        at = AppTest.from_file(str(APP_PATH)).run()
+        at.number_input(key="guided_weather_window_start").set_value(15)
+        at.number_input(key="guided_weather_window_end").set_value(9)
+        at.text_input(key="guided_start_location").set_value("Trento")
+        at.form_submit_button[0].click().run()
+
+        assert not at.exception
+        assert any("end hour must be at or after" in e.value for e in at.error)
+        assert scout_calls == []
+
+    def test_chat_planner_passes_and_preserves_explicit_ride_window(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ORS_API_KEY", "test-key")
+        fake_geo = SimpleNamespace(status="Success", lat=45.51, lon=11.90, display_name="Trento")
+        monkeypatch.setattr(
+            "bikescout.mcp_server.geocode_location",
+            lambda location_name, language="en": fake_geo,
+        )
+        scout_calls = []
+
+        def fake_scout(**kwargs):
+            scout_calls.append(kwargs)
+            return FAKE_MISSION_RESULT
+
+        monkeypatch.setattr("bikescout.mcp_server.trail_scout_simple", fake_scout)
+        model_path = tmp_path / "fake.gguf"
+        model_path.write_bytes(b"")
+        monkeypatch.setattr("bikescout.app_llm.get_local_model_path", lambda name: str(model_path))
+        monkeypatch.setattr("bikescout.app_llm.load_llm", lambda *args, **kwargs: object())
+        monkeypatch.setattr(
+            "bikescout.app_llm.generate_tactical_response",
+            lambda *args, **kwargs: json.dumps(
+                {
+                    "briefing": "Ride window set.",
+                    "can_execute": True,
+                    "tool": {
+                        "name": "trail_scout_simple",
+                        "args": {
+                            "location_name": "Trento",
+                            "bike_type": "mtb",
+                            "tire_size": "29",
+                            "weather_window_start_hour": 8,
+                            "weather_window_end_hour": 12,
+                        },
+                    },
+                }
+            ),
+        )
+
+        at = AppTest.from_file(str(APP_PATH))
+        at.session_state["workspace_tab_selector"] = "Chat Planner"
+        at.session_state["pending_chat_prompt"] = (
+            "30 km MTB loop near Trento, weather window 08:00-12:00"
+        )
+        at.run()
+
+        assert not at.exception
+        assert scout_calls
+        assert scout_calls[0]["weather_window_start_hour"] == 8
+        assert scout_calls[0]["weather_window_end_hour"] == 12
+        assert at.session_state["mission_context"]["weather_window_start_hour"] == 8
+        assert at.session_state["mission_context"]["weather_window_end_hour"] == 12
+
+    def test_chat_planner_follow_up_keeps_previous_ride_window(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ORS_API_KEY", "test-key")
+        fake_geo = SimpleNamespace(status="Success", lat=45.51, lon=11.90, display_name="Trento")
+        monkeypatch.setattr(
+            "bikescout.mcp_server.geocode_location",
+            lambda location_name, language="en": fake_geo,
+        )
+        scout_calls = []
+        monkeypatch.setattr(
+            "bikescout.mcp_server.trail_scout_simple",
+            lambda **kwargs: (scout_calls.append(kwargs), FAKE_MISSION_RESULT)[1],
+        )
+        model_path = tmp_path / "fake.gguf"
+        model_path.write_bytes(b"")
+        monkeypatch.setattr("bikescout.app_llm.get_local_model_path", lambda name: str(model_path))
+        monkeypatch.setattr("bikescout.app_llm.load_llm", lambda *args, **kwargs: object())
+        monkeypatch.setattr(
+            "bikescout.app_llm.generate_tactical_response",
+            lambda *args, **kwargs: json.dumps(
+                {
+                    "briefing": "Follow-up.",
+                    "can_execute": True,
+                    "tool": {
+                        "name": "trail_scout_simple",
+                        "args": {
+                            "location_name": "Trento",
+                            "bike_type": "mtb",
+                            "tire_size": "29",
+                        },
+                    },
+                }
+            ),
+        )
+
+        at = AppTest.from_file(str(APP_PATH))
+        at.session_state["workspace_tab_selector"] = "Chat Planner"
+        at.session_state["mission_context"] = {
+            "location_name": "Trento",
+            "latitude": 45.51,
+            "longitude": 11.90,
+            "weather_window_start_hour": 7,
+            "weather_window_end_hour": 10,
+        }
+        at.session_state["pending_chat_prompt"] = "Make it a bit harder"
+        at.run()
+
+        assert not at.exception
+        assert scout_calls
+        assert scout_calls[0]["weather_window_start_hour"] == 7
+        assert scout_calls[0]["weather_window_end_hour"] == 10
+
+    def test_chat_planner_trace_records_raw_args_and_decision(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ORS_API_KEY", "test-key")
+        fake_geo = SimpleNamespace(status="Success", lat=45.51, lon=11.90, display_name="Trento")
+        monkeypatch.setattr("bikescout.mcp_server.geocode_location", lambda **kwargs: fake_geo)
+        monkeypatch.setattr(
+            "bikescout.mcp_server.trail_scout_simple", lambda **kwargs: FAKE_MISSION_RESULT
+        )
+        model_path = tmp_path / "fake.gguf"
+        model_path.write_bytes(b"")
+        monkeypatch.setattr("bikescout.app_llm.get_local_model_path", lambda name: str(model_path))
+        monkeypatch.setattr("bikescout.app_llm.load_llm", lambda *args, **kwargs: object())
+        monkeypatch.setattr(
+            "bikescout.app_llm.generate_tactical_response",
+            lambda *args, **kwargs: json.dumps(
+                {
+                    "briefing": "Traced.",
+                    "can_execute": True,
+                    "tool": {
+                        "name": "trail_scout_simple",
+                        "args": {"location_name": "Trento", "bike_type": "road"},
+                    },
+                }
+            ),
+        )
+        spy = SpyTrace()
+
+        @contextmanager
+        def fake_turn_trace(**kwargs):
+            yield spy
+
+        monkeypatch.setattr("bikescout.app_observability.turn_trace", fake_turn_trace)
+        monkeypatch.setattr(
+            "bikescout.app_observability.get_or_create_session_id", lambda: "session-1"
+        )
+
+        at = AppTest.from_file(str(APP_PATH))
+        at.session_state["workspace_tab_selector"] = "Chat Planner"
+        at.session_state["pending_chat_prompt"] = "30 km road loop near Trento"
+        at.run()
+
+        assert not at.exception
+        assert spy.normalizations
+        raw_args, effective_args = spy.normalizations[0]
+        assert raw_args["bike_type"] == "road"
+        assert "latitude" not in raw_args
+        assert effective_args["latitude"] == 45.51
+        assert spy.tool_calls[0]["name"] == "trail_scout_simple"
+        assert len(spy.decisions) == 1
+        assert spy.output is not None
 
     def test_climb_profile_dialog_opens_for_long_climb(self, tmp_path):
         climb_path = tmp_path / "bs_altimetry_fixed_climb_1.png"

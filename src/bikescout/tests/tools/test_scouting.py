@@ -301,6 +301,7 @@ def test_routing_payload_round_trip():
     assert payload["options"]["round_trip"]["seed"] == 42
     assert payload["options"]["round_trip"]["points"] == 3
     assert payload["options"]["round_trip"]["length"] == 38000.0
+    assert payload["options"]["avoid_features"] == ["ferries"]
 
 
 def test_routing_payload_a_to_b():
@@ -308,7 +309,7 @@ def test_routing_payload_a_to_b():
     payload = TrailScoutService._routing_payload(45.0, 10.0, mission, 46.0, 11.0)
 
     assert payload["coordinates"] == [[10.0, 45.0], [11.0, 46.0]]
-    assert "options" not in payload
+    assert payload["options"]["avoid_features"] == ["ferries"]
 
 
 def test_build_directional_anchor_south_east():
@@ -649,6 +650,123 @@ def test_select_best_route_candidate_falls_back_to_single_request_without_anchor
     assert len(session.calls) == 1
 
 
+def test_select_best_route_candidate_retries_when_first_route_exceeds_tolerance():
+    out_of_tolerance = {
+        "features": [
+            {
+                "properties": {"summary": {"distance": 68970}, "ascent": 900},
+                "geometry": {"coordinates": [[10.0, 45.0, 100], [10.01, 45.01, 110]]},
+            }
+        ]
+    }
+    within_tolerance = {
+        "features": [
+            {
+                "properties": {"summary": {"distance": 51200}, "ascent": 700},
+                "geometry": {"coordinates": [[10.02, 45.02, 100], [10.03, 45.03, 110]]},
+            }
+        ]
+    }
+
+    class MultiSeedSession:
+        def __init__(self):
+            self.calls = []
+
+        def post(self, url, json=None, headers=None, timeout=None):
+            self.calls.append(json)
+            seed = cast(dict[str, Any], json)["options"]["round_trip"]["seed"]
+            if seed == 59:
+                return FakeResponse(payload=within_tolerance)
+            return FakeResponse(payload=out_of_tolerance)
+
+    session = MultiSeedSession()
+    service = make_service(session)
+    mission = make_mission(total_length_km=50.0, seed=42)
+    payload = TrailScoutService._routing_payload(45.0, 10.0, mission, None, None)
+
+    result = service._select_best_route_candidate(
+        api_key="key",
+        mission=mission,
+        payload=payload,
+        anchor=None,
+    )
+
+    assert result == within_tolerance
+    used_seeds = [call["options"]["round_trip"]["seed"] for call in session.calls]
+    assert used_seeds == [42, 59, 85]
+
+
+def test_select_best_route_candidate_calibrates_length_when_all_seeds_miss():
+    far_out = {
+        "features": [
+            {
+                "properties": {"summary": {"distance": 60000}, "ascent": 900},
+                "geometry": {"coordinates": [[10.0, 45.0, 100], [10.01, 45.01, 110]]},
+            }
+        ]
+    }
+    calibrated = {
+        "features": [
+            {
+                "properties": {"summary": {"distance": 24000}, "ascent": 600},
+                "geometry": {"coordinates": [[10.02, 45.02, 100], [10.03, 45.03, 110]]},
+            }
+        ]
+    }
+
+    class CalibratingSession:
+        def __init__(self):
+            self.calls = []
+
+        def post(self, url, json=None, headers=None, timeout=None):
+            self.calls.append(json)
+            length = cast(dict[str, Any], json)["options"]["round_trip"]["length"]
+            if length < 20000:
+                return FakeResponse(payload=calibrated)
+            return FakeResponse(payload=far_out)
+
+    session = CalibratingSession()
+    service = make_service(session)
+    mission = make_mission(total_length_km=25.0, seed=42)
+    payload = TrailScoutService._routing_payload(45.0, 10.0, mission, None, None)
+
+    result = service._select_best_route_candidate(
+        api_key="key",
+        mission=mission,
+        payload=payload,
+        anchor=None,
+    )
+
+    assert result == calibrated
+    used_lengths = [call["options"]["round_trip"]["length"] for call in session.calls]
+    assert used_lengths == [23750, 23750, 23750, 9896, 9896, 9896]
+
+
+def test_calibrated_round_trip_length_returns_none_without_round_trip_options():
+    mission = make_mission(total_length_km=25.0)
+    route_data = {
+        "features": [
+            {
+                "properties": {"summary": {"distance": 60000}},
+                "geometry": {"coordinates": [[10.0, 45.0, 100]]},
+            }
+        ]
+    }
+
+    assert (
+        TrailScoutService._calibrated_round_trip_length_m(
+            {"coordinates": [[10.0, 45.0]]}, mission, route_data
+        )
+        is None
+    )
+    assert (
+        TrailScoutService._calibrated_round_trip_length_m(
+            {"options": {"round_trip": {"length": 23750}}}, mission, route_data
+        )
+        == 23750 * 25 / 60
+    )
+
+
 def test_select_best_route_candidate_falls_back_when_all_multi_seed_attempts_fail():
     class FailingSession:
         def __init__(self):
@@ -779,7 +897,7 @@ def make_service(session):
                 }
             ],
             "reference_conditions": {"temp_max": 24},
-            "safety_advice": {"status": "? [GO]"},
+            "safety_advice": {"status": "CLEAR"},
         },
         weather_windowing=lambda weather_report, start, end: weather_report,
         surface_analyzer=lambda api_key, latitude, longitude, rider, bike, mission, target_date=None, route_feature=None: {
@@ -876,6 +994,45 @@ def test_get_complete_trail_scout_success_all_features():
         "3 of 42 elevation samples estimated from neighbours."
     )
     assert result.get("elevation_error") is None
+    assert not any(
+        warning["code"] == "distance_tolerance_exceeded" for warning in result["warnings"]
+    )
+
+
+def test_get_complete_trail_scout_warns_when_route_exceeds_distance_tolerance():
+    payload = {
+        "features": [
+            {
+                "properties": {"summary": {"distance": 68970}, "ascent": 900},
+                "geometry": {"coordinates": [[10.0, 45.0, 100], [10.001, 45.001, 101]]},
+            }
+        ]
+    }
+    session = FakeSession(response=FakeResponse(payload=payload))
+    service = make_service(session)
+    service.surface_analyzer = lambda *args, **kwargs: {
+        "status": "Error",
+        "message": "Surface analysis unavailable",
+    }
+
+    result = service.get_complete_trail_scout(
+        api_key="key",
+        latitude=45.0,
+        longitude=10.0,
+        rider=make_rider(),
+        bike=make_bike("gravel", False),
+        mission=make_mission(total_length_km=50.0, seed=42),
+    )
+
+    warning = next(
+        warning
+        for warning in result["warnings"]
+        if warning["code"] == "distance_tolerance_exceeded"
+    )
+    assert warning["source"] == "routing"
+    assert "68.97 km" in warning["message"]
+    assert "50 km target" in warning["message"]
+    assert "45.0–55.0 km" in warning["message"]
 
 
 def test_get_complete_trail_scout_passes_measured_sweat_rate_and_reports_nutrition_error():
@@ -1234,7 +1391,7 @@ def test_get_complete_trail_scout_does_not_fetch_second_route_for_surface():
         longitude=10.0,
         rider=make_rider(),
         bike=cast(BikeSetup, bike),
-        mission=make_mission(),
+        mission=make_mission(total_length_km=8.0),
     )
 
     assert result["status"] == "Success"

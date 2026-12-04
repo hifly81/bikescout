@@ -118,6 +118,11 @@ def calculate_ride_windows(
                     "start": window[0]["time"],
                     "end": window[-1]["time"],
                     "score": round(max(0.0, score), 1),
+                    "raw": {
+                        "avg_rain": avg_rain,
+                        "max_wind": max_wind,
+                        "avg_temp": avg_temp,
+                    },
                     "details": {
                         "rain_avg": f"{round(avg_rain)}%",
                         "wind_max": f"{round(max_wind)} km/h",
@@ -161,11 +166,18 @@ def calculate_ride_windows(
         else:
             verdict, color = "NO-GO", "RED"
 
+        downgraded = False
         if not mud_available and verdict == "GO":
             verdict, color = "CAUTION", "YELLOW"
-            best_slot["details"]["message"] = (
-                "Mud analysis unavailable; verdict downgraded to CAUTION."
-            )
+            downgraded = True
+
+        best_slot["details"]["message"] = explain_verdict(
+            verdict,
+            best_slot["details"],
+            surface_type=surface_type,
+            config=cfg,
+            downgraded=downgraded,
+        )
 
         return {
             "status": "Success",
@@ -254,6 +266,79 @@ def _mud_impact(mud_score: float | None, mud_available: bool) -> str:
     if not mud_available or mud_score is None:
         return "Unavailable"
     return f"{round(mud_score, 2)}mm"
+
+
+def explain_verdict(
+    verdict: str,
+    briefing: dict[str, Any] | None,
+    *,
+    surface_type: str = "dirt",
+    config: GoNoGoConfig | None = None,
+    downgraded: bool = False,
+) -> str:
+    """Build a one-sentence reason for a verdict from the scored environmental factors.
+
+    The briefing carries the same string values that the tool returns (`88%`,
+    `2 km/h`, `13°C`), so this helper works both on live results and on reports
+    already stored in the ride log.
+    """
+    cfg = config or GoNoGoConfig()
+    data = briefing or {}
+    rain_raw = data.get("rain_avg")
+    wind_raw = data.get("wind_max")
+    temp_raw = data.get("temp_avg")
+    avg_rain = _clean_weather_value(rain_raw)
+    max_wind = _clean_weather_value(wind_raw)
+    avg_temp = _clean_weather_value(temp_raw)
+    mud_available = bool(data.get("mud_available"))
+    mud_score = data.get("mud_score_mm")
+    mud_value = float(mud_score) if isinstance(mud_score, (int, float)) else None
+
+    reasons: list[str] = []
+    if rain_raw is not None and avg_rain > cfg.rain_penalty_start_pct:
+        reasons.append(f"rain probability averages {round(avg_rain)}%")
+    if wind_raw is not None and max_wind > cfg.wind_penalty_start_kmh:
+        reasons.append(f"wind peaks at {round(max_wind)} km/h")
+    if temp_raw is None:
+        pass
+    elif avg_temp <= 0:
+        reasons.append(f"average temperature is {round(avg_temp)}°C, at or below freezing")
+    elif avg_temp < cfg.cold_threshold_c:
+        reasons.append(
+            f"average temperature is {round(avg_temp)}°C, below the {round(cfg.cold_threshold_c)}°C "
+            "comfort threshold"
+        )
+    elif avg_temp > cfg.heat_threshold_c:
+        reasons.append(
+            f"average temperature is {round(avg_temp)}°C, above the {round(cfg.heat_threshold_c)}°C "
+            "heat threshold"
+        )
+    if surface_type != "asphalt":
+        if not mud_available:
+            reasons.append("mud analysis is unavailable")
+        elif mud_value is not None and mud_value > 0:
+            reasons.append(f"mud index is {mud_value:.2f} mm")
+
+    detail = _join_reasons(reasons)
+    if downgraded:
+        return (
+            "Caution: mud analysis is unavailable, so a weather-only Go is downgraded; "
+            "recheck trail conditions before riding."
+        )
+    if verdict == "GO":
+        return f"Go: {detail}; the best window stays above the Go threshold."
+    if verdict == "CAUTION":
+        return f"Caution: {detail}; rideable with care, but the window is below the Go threshold."
+    return f"No-Go: {detail}; the best window is below the usable threshold."
+
+
+def _join_reasons(reasons: list[str]) -> str:
+    """Join reason clauses into a readable list."""
+    if not reasons:
+        return "no scored factor exceeds the comfort limits"
+    if len(reasons) == 1:
+        return reasons[0]
+    return f"{', '.join(reasons[:-1])} and {reasons[-1]}"
 
 
 def _score_window(

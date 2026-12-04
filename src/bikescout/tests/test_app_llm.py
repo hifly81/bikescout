@@ -32,13 +32,17 @@ from bikescout.app_llm import (
 class StubLlama:
     """Minimal llama-cpp backend that records the options used for each call."""
 
-    def __init__(self, content: str):
+    def __init__(self, content: str, usage: dict[str, int] | None = None):
         self.content = content
+        self.usage = usage
         self.calls: list[dict[str, Any]] = []
 
     def create_chat_completion(self, **kwargs: Any) -> dict[str, Any]:
         self.calls.append(kwargs)
-        return {"choices": [{"message": {"content": self.content}}]}
+        response: dict[str, Any] = {"choices": [{"message": {"content": self.content}}]}
+        if self.usage is not None:
+            response["usage"] = self.usage
+        return response
 
 
 def _model(backend: StubLlama, **kwargs: Any) -> LlamaChatModel:
@@ -214,3 +218,22 @@ class TestGenerateTacticalResponse:
             "cycling-regular",
             "cycling-electric",
         ]
+        assert args["weather_window_start_hour"]["minimum"] == 0
+        assert args["weather_window_start_hour"]["maximum"] == 23
+        assert args["weather_window_end_hour"]["minimum"] == 0
+        assert args["weather_window_end_hour"]["maximum"] == 23
+
+    def test_captures_token_usage_in_sink(self):
+        llm = StubLlama(
+            "{}",
+            usage={
+                "prompt_tokens": 120,
+                "completion_tokens": 30,
+                "total_tokens": 150,
+            },
+        )
+        usage_sink: dict[str, int] = {}
+        generate_tactical_response(
+            [{"role": "user", "content": "hi"}], _model(llm), usage_sink=usage_sink
+        )
+        assert usage_sink == {"input_tokens": 120, "output_tokens": 30, "total_tokens": 150}

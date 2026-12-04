@@ -93,20 +93,23 @@ def test_get_safety_advice_not_recommended():
     result = get_safety_advice(
         app_temp=10, rain_prob=10, rain_mm=12.0, wind_speed=20, wind_gusts=20
     )
-    assert result["status"] == "[NOT RECOMMENDED]"
+    assert result["status"] == "NOT RECOMMENDED"
+    assert "rain above 10 mm or wind risk score above 55" in result["message"]
 
 
 def test_get_safety_advice_caution():
     result = get_safety_advice(app_temp=10, rain_prob=10, rain_mm=3.0, wind_speed=20, wind_gusts=20)
-    assert result["status"] == "[CAUTION]"
+    assert result["status"] == "CAUTION"
+    assert "rain above 2 mm or wind risk score above 35" in result["message"]
 
 
 def test_get_safety_advice_watch():
     result = get_safety_advice(app_temp=10, rain_prob=40, rain_mm=0.0, wind_speed=20, wind_gusts=20)
-    assert result["status"] == "[WATCH]"
+    assert result["status"] == "WATCH"
+    assert "rain probability above 30% or wind speed above 25 km/h" in result["message"]
 
 
-def test_get_safety_advice_go_and_gear_ranges():
+def test_get_safety_advice_clear_and_gear_ranges():
     cold = get_safety_advice(app_temp=0, rain_prob=0, rain_mm=0.0, wind_speed=5, wind_gusts=5)
     mild = get_safety_advice(app_temp=10, rain_prob=0, rain_mm=0.0, wind_speed=5, wind_gusts=5)
     warm = get_safety_advice(app_temp=20, rain_prob=0, rain_mm=0.0, wind_speed=5, wind_gusts=5)
@@ -116,7 +119,10 @@ def test_get_safety_advice_go_and_gear_ranges():
     assert mild["gear_advice"].startswith("Spring/Fall")
     assert warm["gear_advice"].startswith("Standard")
     assert hot["gear_advice"].startswith("High Summer")
-    assert warm["status"] == "[GO]"
+    assert warm["status"] == "CLEAR"
+    assert "rain up to 2 mm" in warm["message"]
+    assert "wind risk score up to 35" in warm["message"]
+    assert "not a Go/No-Go verdict" in warm["message"]
 
 
 def test_resolve_timezone_name(service):
@@ -181,7 +187,7 @@ def test_worst_case_safety_advice_uses_peak_wind_hour(service):
 
     advice = service._worst_case_safety_advice(forecast)
 
-    assert advice["status"] == "[NOT RECOMMENDED]"
+    assert advice["status"] == "NOT RECOMMENDED"
     assert advice["wind_risk_score"] == round((26.6 * 0.4) + (108.7 * 0.6), 1)
     assert advice["gear_advice"].startswith("Spring/Fall")
 
@@ -189,8 +195,9 @@ def test_worst_case_safety_advice_uses_peak_wind_hour(service):
 def test_worst_case_safety_advice_empty_forecast_is_unavailable(service):
     advice = service._worst_case_safety_advice([])
 
-    assert advice["status"] == "[UNAVAILABLE]"
-    assert "Safety assessment unavailable" in advice["message"]
+    assert advice["status"] == "UNAVAILABLE"
+    assert "No weather verdict was produced" in advice["message"]
+    assert "safe conditions are not implied" in advice["message"]
     assert advice["wind_risk_score"] is None
     assert advice["gear_advice"] is None
 
@@ -198,8 +205,9 @@ def test_worst_case_safety_advice_empty_forecast_is_unavailable(service):
 def test_unavailable_safety_advice_never_claims_safe_conditions():
     advice = unavailable_safety_advice("provider returned no hourly data")
 
-    assert advice["status"] == "[UNAVAILABLE]"
+    assert advice["status"] == "UNAVAILABLE"
     assert "provider returned no hourly data" in advice["message"]
+    assert "safe conditions are not implied" in advice["message"]
 
 
 def test_describe_weather_code_maps_wmo_and_preserves_missing():
@@ -393,7 +401,7 @@ def test_get_weather_forecast_safety_advice_scans_whole_window(service, fixed_no
     result = service.get_weather_forecast(45.0, 10.0, None, 9)
 
     assert result["reference_conditions"]["wind_gusts"] == 62.3
-    assert result["safety_advice"]["status"] == "[NOT RECOMMENDED]"
+    assert result["safety_advice"]["status"] == "NOT RECOMMENDED"
     assert result["safety_advice"]["wind_risk_score"] > 55
 
 
@@ -592,12 +600,12 @@ def test_apply_weather_windowing_recomputes_safety_advice_for_ride_window():
             },
         ],
         "reference_conditions": {},
-        "safety_advice": {"status": "[NOT RECOMMENDED]"},
+        "safety_advice": {"status": "NOT RECOMMENDED"},
     }
 
     result = apply_weather_windowing(weather_data, 9, 19)
 
-    assert result["safety_advice"]["status"] == "[GO]"
+    assert result["safety_advice"]["status"] == "CLEAR"
     assert result["safety_advice"]["wind_risk_score"] == round((12 * 0.4) + (20 * 0.6), 1)
 
 
@@ -625,7 +633,7 @@ def test_apply_weather_windowing_empty_window_returns_unavailable():
     result = apply_weather_windowing(weather_data, 9, 10)
 
     assert result["tactical_forecast"] == []
-    assert result["safety_advice"]["status"] == "[UNAVAILABLE]"
+    assert result["safety_advice"]["status"] == "UNAVAILABLE"
 
 
 def test_apply_weather_windowing_skips_bad_rows():

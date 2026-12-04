@@ -127,8 +127,8 @@
         "reference_hour": "Calculated window 09-17"
       },
       "safety_advice": {
-        "status": "[CAUTION]",
-        "message": "Significant hazards: Moderate rain or strong crosswinds expected. Use extreme care.",
+        "status": "CAUTION",
+        "message": "Significant weather hazards: rain above 2 mm or wind risk score above 35 in the worst forecast hour. Use extreme care and adjust the ride.",
         "wind_risk_score": 43.8,
         "gear_advice": "Spring/Fall (Knee/arm warmers, windproof gilet, medium base layer)"
       }

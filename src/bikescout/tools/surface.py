@@ -384,7 +384,7 @@ class SurfaceAnalyzerService:
 
     def _request_body(self, lat, lon, mission, safe_length, safe_complexity, requested_extras):
         surface_options = {}
-        avoid_features = []
+        avoid_features = ["ferries"]
 
         if getattr(mission, "surface_preference", None) == "avoid_unpaved":
             avoid_features.append("unpaved")

@@ -112,21 +112,30 @@ def get_safety_advice(
     wind_risk_score = (wind_speed * 0.4) + (wind_gusts * 0.6)
 
     if rain_mm > 10.0 or wind_risk_score > 55:
-        status_label = "[NOT RECOMMENDED]"
-        status_msg = "Critical risk: Heavy rain volume or dangerous wind gusts. Riding is unsafe."
-    elif rain_mm > 2.0 or wind_risk_score > 35:
-        status_label = "[CAUTION]"
+        status_label = "NOT RECOMMENDED"
         status_msg = (
-            "Significant hazards: Moderate rain or strong crosswinds expected. Use extreme care."
+            "Critical weather thresholds exceeded: rain above 10 mm or wind risk score above 55 "
+            "in the worst forecast hour. Riding is unsafe in these conditions."
+        )
+    elif rain_mm > 2.0 or wind_risk_score > 35:
+        status_label = "CAUTION"
+        status_msg = (
+            "Significant weather hazards: rain above 2 mm or wind risk score above 35 in the "
+            "worst forecast hour. Use extreme care and adjust the ride."
         )
     elif rain_prob > 30 or wind_speed > 25:
-        status_label = "[WATCH]"
+        status_label = "WATCH"
         status_msg = (
-            "Sub-optimal: Light rain possible or stiff breeze. Manageable for experienced riders."
+            "Sub-optimal weather: rain probability above 30% or wind speed above 25 km/h in the "
+            "worst forecast hour. Manageable for experienced riders; monitor changes."
         )
     else:
-        status_label = "[GO]"
-        status_msg = "No threshold exceedance in the available forecast; verify conditions locally."
+        status_label = "CLEAR"
+        status_msg = (
+            "No weather threshold exceeded in the available forecast: rain up to 2 mm, rain "
+            "probability up to 30%, wind risk score up to 35 and wind speed up to 25 km/h. "
+            "This is a weather check, not a Go/No-Go verdict. Verify conditions locally."
+        )
 
     if app_temp < 5:
         gear = "Deep Winter (Heavy thermal layers, insulated gloves, overshoes, skull cap)"
@@ -149,8 +158,11 @@ def get_safety_advice(
 def unavailable_safety_advice(reason: str) -> dict[str, Any]:
     """Return an explicit no-data verdict; never imply that conditions are safe."""
     return {
-        "status": "[UNAVAILABLE]",
-        "message": f"Safety assessment unavailable: {reason}",
+        "status": "UNAVAILABLE",
+        "message": (
+            f"No weather verdict was produced because {reason}. "
+            "No threshold was evaluated, so safe conditions are not implied."
+        ),
         "wind_risk_score": None,
         "gear_advice": None,
         "condition_at_peak_risk": None,

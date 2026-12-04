@@ -236,11 +236,14 @@ def trail_scout(
     Supports both single-point Round Trips and A->B separate destinations.
     If target_date is None, it defaults to the current date.
     OPERATIONAL NOTE FOR AGENTS:
-    - If the user requests a 'circular' route of a specific length (total_length_km),
-      a variance of ±10% is considered a SUCCESSFUL MATCH.
-    - DO NOT re-invoke the tool or attempt to refine the 'total_length_km' if the
-      returned route falls within this 10% tolerance window.
-    - Example: For a 25km request, any result between 22.5km and 27.5km is optimal.
+    - For a round trip, distance_flex_percent (default 10) defines the acceptable
+      range around the requested total_length_km. A 25 km request with 10%
+      flexibility is a match between 22.5 km and 27.5 km.
+    - The orchestrator checks the first route against that range and tries
+      alternative seeds when it falls outside; a structured warning is returned
+      when no candidate matches.
+    - DO NOT re-invoke the tool or attempt to refine total_length_km when the
+      returned distance is inside the range.
 
     Args:
         latitude: Latitude of the starting point.
@@ -375,6 +378,8 @@ def trail_scout_simple(
     include_nutrition_plan: bool = False,
     sweat_rate_ml_per_hour: float | None = None,
     target_date: str | None = None,
+    weather_window_start_hour: int | None = None,
+    weather_window_end_hour: int | None = None,
 ) -> FullMissionBriefingResponse:
     """
     Simplified tactical scout for cycling routes.
@@ -382,19 +387,23 @@ def trail_scout_simple(
     Only lat and lon are strictly required.
     Supports both single-point Round Trips and A->B separate destinations.
     OPERATIONAL NOTE FOR AGENTS:
-    - If the user requests a 'circular' route of a specific length (total_length_km),
-      a variance of ±10% is considered a SUCCESSFUL MATCH.
-    - DO NOT re-invoke the tool or attempt to refine the 'total_length_km' if the
-      returned route falls within this 10% tolerance window.
-    - Example: For a 25km request, any result between 22.5km and 27.5km is optimal.
+    - For a round trip, distance_flex_percent (default 10) defines the acceptable
+      range around the requested total_length_km. A 25 km request with 10%
+      flexibility is a match between 22.5 km and 27.5 km.
+    - The orchestrator checks the first route against that range and tries
+      alternative seeds when it falls outside; a structured warning is returned
+      when no candidate matches.
+    - DO NOT re-invoke the tool or attempt to refine total_length_km when the
+      returned distance is inside the range.
     Date policy: if target_date is omitted, analysis defaults to tomorrow; dates more than 5 days ahead are rejected as unreliable.
 
     Args:
         latitude: Latitude of the starting point.
         longitude: Longitude of the starting point.
         weight_kg: Rider's weight in kilograms (default: 75.0). Used for energy and nutrition math.
-        gender: "male" or "female". Recorded for context; it does not change the
-            fluid target without a measured sweat rate.
+        gender: "male" or "female". Applies a conservative 10% reduction to the
+            unmeasured fluid estimate only at 30 °C or hotter with intensity 4+;
+            a measured sweat rate always overrides it.
         sweat_profile: Self-reported sweat sodium concentration profile; a measured
             sweat test is needed to personalise it.
             - "low": ~400 mg/L.
@@ -436,6 +445,10 @@ def trail_scout_simple(
         include_weather: If True, includes weather conditions.
         include_mud_analysis: If True, generates a report including mud analysis.
         include_nutrition_plan: If True, generates nutrition plan report.
+        weather_window_start_hour: Optional inclusive ride-window start hour (0-23).
+            When omitted, a duration-aware window begins at the forecast reference hour.
+        weather_window_end_hour: Optional inclusive ride-window end hour (0-23).
+            When omitted, the window ends at the mission duration or the 19:00 ceiling.
     Returns:
         FullMissionBriefingResponse: A comprehensive tactical intelligence report containing:
         - info: Route metrics (distance, ascent, difficulty) and deep surface analysis
@@ -520,6 +533,8 @@ def trail_scout_simple(
             include_mud_analysis=include_mud_analysis,
             include_nutrition_plan=include_nutrition_plan,
             target_date=resolved_target_date,
+            weather_window_start_hour=weather_window_start_hour,
+            weather_window_end_hour=weather_window_end_hour,
         )
         return response
 
@@ -549,7 +564,8 @@ def check_trail_weather(
         - metadata: Contextual data (date, timezone, location, analysis scope).
         - tactical_forecast: Numeric hourly breakdown including WMO condition.
         - reference_conditions: Verified reference-hour values and window aggregates.
-        - safety_advice: Worst-hour briefing, or an explicit [UNAVAILABLE] verdict.
+        - safety_advice: Worst-hour briefing with an unbracketed status (CLEAR, WATCH,
+          CAUTION, NOT RECOMMENDED or UNAVAILABLE) and a threshold-based explanation.
     """
     try:
         resolved_target_date, target_date_error = _resolve_target_date(target_date)
@@ -667,8 +683,9 @@ def hydration_scout(
         duration_hours: Estimated time in the saddle.
         intensity_score: Physiological effort (1 to 5) 5 = Max Effort/Race.
         weight_kg: Weight in Kg.
-        gender: "male" or "female". Recorded for context; it does not change the
-            fluid target without a measured sweat rate.
+        gender: "male" or "female". Applies a conservative 10% reduction to the
+            unmeasured fluid estimate only at 30 °C or hotter with intensity 4+;
+            a measured sweat rate always overrides it.
         sweat_profile: Self-reported sweat sodium concentration profile; a measured
             sweat test is needed to personalise it.
             - "low": ~400 mg/L.
@@ -764,7 +781,8 @@ def analyze_gpx_track(
     Args:
         gpx_url: Remote URL or local path of the GPX file to analyze.
         rider_weight_kg: Body mass of the rider for Power-to-Weight calculations. Default: 75
-        rider_gender: Default "male",
+        rider_gender: Default "male". Used by the nutrition overlay as a
+            conservative high-heat adjustment to unmeasured fluid estimates.
         rider_fitness_level: User's athletic preparation level. Affects fatigue and climbing logic. Default "intermediate"
         sweat_profile: Self-reported sweat sodium concentration profile; a measured
             sweat test is needed to personalise it.

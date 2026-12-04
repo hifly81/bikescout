@@ -40,6 +40,7 @@ from bikescout.app_llm import (
     load_custom_model_config,
     save_custom_model_config,
 )
+from bikescout.tools.gonogo import explain_verdict
 from bikescout.tools.terrain import CLIMB_PROFILE_MIN_LENGTH_M
 
 
@@ -60,6 +61,10 @@ def normalize_tire_setup(details: Any) -> dict[str, Any]:
         "advice": [],
         "warnings": [],
         "tactical_display": "",
+        "confidence": None,
+        "model_basis": None,
+        "pressure_bounds_psi": None,
+        "calibration_note": None,
     }
 
     data: Any = details
@@ -607,117 +612,50 @@ def inject_component_styles() -> None:
             margin-bottom: 6px;
         }
 
-        .bs-hud {
-            margin: 0.1rem 0 1rem 0;
-            padding: 0.9rem 1rem;
-            border-radius: 18px;
-            background:
-                linear-gradient(135deg, rgba(17, 24, 39, 0.92), rgba(15, 23, 42, 0.88)),
-                radial-gradient(circle at top right, rgba(34, 197, 94, 0.10), transparent 35%);
-            border: 1px solid rgba(148, 163, 184, 0.14);
-            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22);
-        }
-
-        .bs-hud-top {
-            display: flex;
+        .bs-date-box {
+            display: inline-flex;
             align-items: center;
-            justify-content: space-between;
-            margin-bottom: 0.7rem;
-        }
-
-        .bs-hud-kicker {
-            font-size: 0.68rem;
-            text-transform: uppercase;
-            letter-spacing: 0.14em;
-            color: #86efac;
-            font-weight: 800;
-            margin-bottom: 0.18rem;
-        }
-
-        .bs-hud-title {
-            font-size: 1.15rem;
-            font-weight: 900;
-            font-style: italic;
-            letter-spacing: -0.03em;
-            color: #ffffff;
-        }
-
-        .bs-hud-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
             gap: 0.55rem;
-        }
-
-        .bs-hud-chip {
-            padding: 0.55rem 0.7rem;
-            border-radius: 14px;
+            padding: 0.45rem 0.7rem;
+            margin-bottom: 0.75rem;
+            border-radius: 12px;
             background: rgba(255, 255, 255, 0.035);
             border: 1px solid rgba(148, 163, 184, 0.10);
         }
 
-        .bs-hud-chip span {
-            display: block;
+        .bs-date-box span {
             font-size: 0.64rem;
             text-transform: uppercase;
             letter-spacing: 0.08em;
             color: var(--muted, #9fb0d1);
-            margin-bottom: 0.15rem;
         }
 
-        .bs-hud-chip strong {
-            display: block;
+        .bs-date-box strong {
             font-size: 0.92rem;
             font-weight: 800;
             color: #f8fafc;
         }
 
-        .bs-intensity-badge {
-            display: inline-flex;
-            align-items: center;
-            gap: 0.5rem;
-            padding: 0.55rem 0.9rem;
-            border-radius: 999px;
-            background: color-mix(in srgb, var(--badge-color) 16%, rgba(15, 23, 42, 0.92));
-            border: 1px solid color-mix(in srgb, var(--badge-color) 45%, rgba(255, 255, 255, 0.10));
-            box-shadow: 0 10px 24px rgba(0, 0, 0, 0.18);
-            margin-bottom: 0.75rem;
-        }
-
-        .bs-intensity-dot {
-            width: 0.6rem;
-            height: 0.6rem;
-            border-radius: 999px;
-            background: var(--badge-color);
-            box-shadow: 0 0 12px var(--badge-color);
-            display: inline-block;
-        }
-
-        .bs-intensity-label {
-            font-size: 0.78rem;
-            font-weight: 900;
-            letter-spacing: 0.16em;
-            text-transform: uppercase;
-            color: #f8fafc;
-        }
-
-        .bs-warning-ribbon {
+        .bs-tag-row {
             display: flex;
             flex-wrap: wrap;
+            align-items: center;
             gap: 0.45rem;
             margin-bottom: 1rem;
         }
 
-        .bs-warning-chip {
+        .bs-tag-chip {
             display: inline-flex;
             align-items: center;
             padding: 0.45rem 0.7rem;
             border-radius: 999px;
             font-size: 0.72rem;
             font-weight: 700;
+            line-height: 1;
+            white-space: nowrap;
             color: #f8fafc;
             background: color-mix(in srgb, var(--chip-color) 14%, rgba(15, 23, 42, 0.92));
             border: 1px solid color-mix(in srgb, var(--chip-color) 38%, rgba(255, 255, 255, 0.10));
-            line-height: 1;
         }
         </style>
         """,
@@ -783,6 +721,153 @@ def metric_card(label: str, value: str, icon: str, accent: str, sub: str = "") -
     )
 
 
+def short_difficulty_label(value: object) -> str:
+    """Return the difficulty status without its descriptive parenthetical."""
+    label = str(value).split("(", 1)[0].strip()
+    return label or "N/A"
+
+
+def _gonogo_reason(gonogo: dict[str, Any], report: dict[str, Any], verdict: str) -> str:
+    """Return the stored verdict reason or rebuild it from the report figures."""
+    briefing = report.get("environmental_briefing") or {}
+    message = briefing.get("message")
+    if isinstance(message, str) and message.strip():
+        return message.strip()
+    surface_type = str((gonogo.get("metadata") or {}).get("surface_type") or "dirt")
+    return explain_verdict(verdict, briefing, surface_type=surface_type)
+
+
+def _strip_verdict_prefix(reason: str) -> str:
+    """Drop the redundant verdict label from a reason shown next to the verdict."""
+    for prefix in ("No-Go: ", "Caution: ", "Go: "):
+        if reason.startswith(prefix):
+            return reason[len(prefix) :]
+    return reason
+
+
+def gonogo_summary(res_data: dict[str, Any] | None) -> dict[str, str] | None:
+    """Return the compact Go/No-Go verdict used in the mission summary."""
+    if not isinstance(res_data, dict):
+        return None
+    if res_data.get("ride_window_planner_error"):
+        return {
+            "verdict": "Unavailable",
+            "color": "#ef4444",
+            "window_score": "report unavailable",
+            "best_window": "N/A",
+            "reason": "The Go/No-Go report could not be generated.",
+        }
+    gonogo = res_data.get("ride_window_planner")
+    if not isinstance(gonogo, dict):
+        return None
+    if gonogo.get("status") != "Success":
+        return {
+            "verdict": "Unavailable",
+            "color": "#ef4444",
+            "window_score": str(gonogo.get("message") or "report unavailable"),
+            "best_window": "N/A",
+            "reason": str(gonogo.get("message") or "No verdict was produced."),
+        }
+    report = gonogo.get("planner_report") or {}
+    verdict = str(report.get("verdict") or "UNKNOWN").upper()
+    tactical_color = str(report.get("tactical_color") or "RED").upper()
+    color = (
+        "#22c55e"
+        if tactical_color == "GREEN"
+        else "#f59e0b"
+        if tactical_color == "YELLOW"
+        else "#ef4444"
+    )
+    verdict_label = "Go" if verdict == "GO" else "Caution" if verdict == "CAUTION" else "No-Go"
+    return {
+        "verdict": verdict_label,
+        "color": color,
+        "window_score": str(report.get("confidence_score") or "0/100"),
+        "best_window": str(report.get("best_window") or "N/A"),
+        "reason": _gonogo_reason(gonogo, report, verdict),
+    }
+
+
+def render_window_score_help(*, key: str) -> None:
+    """Render the native popover that explains the Go/No-Go window score."""
+    with st.popover(
+        "Window score",
+        type="tertiary",
+        icon=":material/info:",
+        help="How BikeScout calculated this score",
+        key=key,
+    ):
+        st.markdown(
+            """
+            **What it is**
+
+            A heuristic score from 0 to 100 for the best daylight window. It starts at 100 and
+            subtracts penalties for rain, wind, temperature and mud. It is not a statistical
+            confidence or a probability that the forecast is correct.
+
+            **Verdict thresholds**
+
+            | Score | Verdict |
+            | :-- | :-- |
+            | Above 75 | GO |
+            | Above 40, up to 75 | CAUTION |
+            | 40 or below | NO-GO |
+
+            **Penalties applied to the best window**
+
+            | Condition | Penalty |
+            | :-- | :-- |
+            | Average rain up to 30% | 0.5 per percentage point |
+            | Average rain above 30% | 3 per point above 30% |
+            | Wind above 25 km/h | 2 per km/h above 25 |
+            | Temperature at or below 0 °C | 20 points, plus cold penalty below 10 °C |
+            | Temperature below 10 °C | 4 per degree below 10 |
+            | Temperature above 30 °C | 5 per degree above 30 |
+            | Mud on non-asphalt surfaces | 0.6 per TAEL mm, when available |
+
+            **Weather threshold status**
+
+            | Status | Threshold |
+            | :-- | :-- |
+            | CLEAR | Rain up to 2 mm, rain probability up to 30%, wind risk up to 35 and wind up to 25 km/h |
+            | WATCH | Rain probability above 30% or wind above 25 km/h |
+            | CAUTION | Rain above 2 mm or wind risk above 35 |
+            | NOT RECOMMENDED | Rain above 10 mm or wind risk above 55 |
+            | UNAVAILABLE | Required hourly data is missing; no verdict is inferred |
+
+            Wind risk is `0.4 × wind + 0.6 × gusts`. This weather check is separate from the
+            Go/No-Go verdict above.
+            """
+        )
+        st.caption(
+            "When mud analysis is unavailable, a GO verdict is downgraded to CAUTION; "
+            "the score is not changed."
+        )
+
+
+def safety_status_color(status: str) -> str:
+    """Map weather-threshold status to an existing UI accent token."""
+    normalized = status.upper()
+    if "NOT RECOMMENDED" in normalized or "UNAVAILABLE" in normalized:
+        return "#ef4444"
+    if "CAUTION" in normalized or "WATCH" in normalized:
+        return "#f59e0b"
+    return "#22c55e"
+
+
+def weather_status_detail(status: str) -> str:
+    """Return a short explanation of an unbracketed weather-threshold status."""
+    normalized = status.strip().upper()
+    details = {
+        "CLEAR": "No weather threshold exceeded in the analyzed forecast",
+        "WATCH": "Rain chance or wind above watch limits",
+        "CAUTION": "Rain amount or wind risk above caution limits",
+        "NOT RECOMMENDED": "Critical rain or wind limits exceeded",
+        "UNAVAILABLE": "No verified forecast data; no verdict inferred",
+    }
+    return details.get(normalized, "Weather check only; see Go/No-Go verdict")
+
+
 def section_intro(title: str, subtitle: str = "") -> None:
     st.markdown(
         f"""
@@ -797,50 +882,74 @@ def section_intro(title: str, subtitle: str = "") -> None:
 
 def render_score_card(score: int, status: str, badges: list[str]) -> None:
     color = "#22c55e" if status == "Go" else "#f59e0b" if status == "Caution" else "#ef4444"
+    badge_class = "safe" if status == "Go" else "warn" if status == "Caution" else "risk"
+    badge_html = "".join(
+        f'<div class="bs-badge {badge_class}">{html.escape(str(badge))}</div>'
+        for badge in badges[:5]
+    )
+    st.markdown(
+        (
+            '<div class="bs-score-card">'
+            '<div class="bs-score-label">Ride readiness score</div>'
+            f'<div class="bs-score-value" style="color:{color};">{score}/100</div>'
+            f'<div class="bs-badge-row">{badge_html}</div>'
+            "</div>"
+        ),
+        unsafe_allow_html=True,
+    )
+
+
+def render_analysis_date_box(target_date: str | None) -> None:
+    """Render the analysis date in a compact bordered box."""
+    if not target_date:
+        return
     st.markdown(
         f"""
-        <div class="bs-score-card">
-            <div class="bs-score-label">Ride readiness score</div>
-            <div class="bs-score-value" style="color:{color};">{score}/100</div>
-            <div class="bs-score-sub">Decision: <strong>{status}</strong></div>
-            <div class="bs-badge-row">
-                {"".join([f'<div class="bs-badge {"safe" if status == "Go" else "warn" if status == "Caution" else "risk"}">{b}</div>' for b in badges[:5]])}
-            </div>
+        <div class="bs-date-box">
+            <span>Analysis date</span>
+            <strong>{html.escape(str(target_date))}</strong>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
 
-def render_mission_intensity_badge(label: str, color: str) -> None:
-    html = f"""
-    <div class="bs-intensity-badge" style="--badge-color:{color};">
-        <span class="bs-intensity-dot"></span>
-        <span class="bs-intensity-label">{label}</span>
-    </div>
-    """
-    st.markdown(html, unsafe_allow_html=True)
-
-
-def render_warning_ribbon(warnings: list[tuple[str, str]]) -> None:
-    if not warnings:
-        return
-
+def render_mission_tags(
+    intensity_label: str,
+    intensity_color: str,
+    warnings: list[tuple[str, str]],
+) -> None:
+    """Render intensity and risk tags as one aligned row of equal-sized chips."""
+    chips = [(intensity_label, intensity_color), *warnings]
     chips_html = "".join(
-        f'<div class="bs-warning-chip" style="--chip-color:{color};">{text}</div>'
-        for text, color in warnings
+        f'<div class="bs-tag-chip" style="--chip-color:{color};">{html.escape(str(text))}</div>'
+        for text, color in chips
     )
-
-    html = f"""
-    <div class="bs-warning-ribbon">
-        {chips_html}
-    </div>
-    """
-    st.markdown(html, unsafe_allow_html=True)
+    st.markdown(f'<div class="bs-tag-row">{chips_html}</div>', unsafe_allow_html=True)
 
 
-def build_warning_ribbon(info: dict, conditions: dict, logistics: dict) -> list[tuple[str, str]]:
-    warnings = []
+def build_warning_ribbon(
+    info: dict,
+    conditions: dict,
+    logistics: dict,
+    structured_warnings: list[dict[str, Any]] | None = None,
+) -> list[tuple[str, str]]:
+    warnings: list[tuple[str, str]] = []
+
+    # Orchestration advisories come first: they describe real analysis gaps.
+    severity_colors = {
+        "error": "#ef4444",
+        "warning": "#f59e0b",
+        "info": "#38bdf8",
+    }
+    for item in structured_warnings or []:
+        if not isinstance(item, dict):
+            continue
+        message = str(item.get("message") or "").strip()
+        if not message or any(message == existing for existing, _ in warnings):
+            continue
+        severity = str(item.get("severity") or "warning").strip().lower()
+        warnings.append((message, severity_colors.get(severity, "#f59e0b")))
 
     safety = conditions.get("safety_advice", {}) or {}
     wind_risk = ext_cast(safety.get("wind_risk_score"), float, 0)
@@ -880,7 +989,11 @@ def build_warning_ribbon(info: dict, conditions: dict, logistics: dict) -> list[
     if mechanical and not mechanical.get("compatible", True):
         warnings.append(("Bike setup mismatch", "#ef4444"))
 
-    return warnings[:5]
+    unique: list[tuple[str, str]] = []
+    for text, color in warnings:
+        if text not in [existing for existing, _ in unique]:
+            unique.append((text, color))
+    return unique[:5]
 
 
 def render_weather_tiles_native(weather_data) -> None:
@@ -899,6 +1012,7 @@ def render_weather_tiles_native(weather_data) -> None:
                 rain_raw = _format_weather_metric(w.get("rain_prob"), "%", 0)
                 wind_raw = _format_weather_metric(w.get("wind", w.get("wind_speed")), " km/h", 1)
                 condition = str(w.get("condition") or "")
+                condition_line = f"{condition}<br/>" if condition else ""
 
                 st.markdown(
                     f"""
@@ -908,8 +1022,7 @@ def render_weather_tiles_native(weather_data) -> None:
                         <div class="bs-risk-copy">
                             Apparent: {app_raw}<br/>
                             Rain: {rain_raw}<br/>
-                            Wind: {wind_raw}<br/>
-                            {condition}
+                            Wind: {wind_raw}<br/>{condition_line}
                         </div>
                     </div>
                     """,
@@ -988,18 +1101,14 @@ def render_sidebar() -> tuple[str, int]:
             """,
             unsafe_allow_html=True,
         )
-        st.caption("AI for tactical cycling intelligence")
 
         st.subheader("Routing & API")
-        ors_key = st.text_input(
+        st.text_input(
             "OpenRouteService key",
-            value=st.session_state.get("ors_api_key", ""),
+            key="ors_api_key",
             type="password",
-            help="Required for routing, geocoding, and trail analysis.",
+            help="Required for routing, geocoding, trail analysis and planning controls.",
         )
-        if ors_key:
-            st.session_state["ors_api_key"] = ors_key
-            os.environ["ORS_API_KEY"] = ors_key
 
         st.subheader("Local model")
         model_options = list(AVAILABLE_MODELS.keys()) + [CUSTOM_MODEL_OPTION]
@@ -1245,7 +1354,7 @@ def render_gonogo_report(gonogo: dict[str, Any] | None, error: str | None = None
     verdict = str(report.get("verdict") or "UNKNOWN").upper()
     tactical_color = str(report.get("tactical_color") or "RED").upper()
     best_window = str(report.get("best_window") or "N/A")
-    confidence = str(report.get("confidence_score") or "0/100")
+    window_score = str(report.get("confidence_score") or "0/100")
     mud_impact = str(report.get("mud_risk_impact") or "Unavailable")
 
     color = (
@@ -1256,17 +1365,21 @@ def render_gonogo_report(gonogo: dict[str, Any] | None, error: str | None = None
         else "#ef4444"
     )
     verdict_label = "Go" if verdict == "GO" else "Caution" if verdict == "CAUTION" else "No-Go"
+    reason = _gonogo_reason(gonogo, report, verdict)
 
     st.markdown(
-        f"""
-        <div class="bs-score-card" style="margin-top:0.25rem;">
-            <div class="bs-score-label">Go/No-Go verdict</div>
-            <div class="bs-score-value" style="color:{color};">{html.escape(verdict_label)}</div>
-            <div class="bs-score-sub">Confidence: {html.escape(confidence)} · Best window: {html.escape(best_window)}</div>
-        </div>
-        """,
+        (
+            '<div class="bs-score-card" style="margin-top:0.25rem;">'
+            '<div class="bs-score-label">Go/No-Go verdict</div>'
+            f'<div class="bs-score-value" style="color:{color};">{html.escape(verdict_label)}</div>'
+            f'<div class="bs-score-sub">{html.escape(_strip_verdict_prefix(reason))}</div>'
+            "</div>"
+        ),
         unsafe_allow_html=True,
     )
+    with st.container(horizontal=True, vertical_alignment="center", key="window_score_row_detail"):
+        render_window_score_help(key="window_score_help_detail")
+        st.caption(f"{window_score} · Best window: {best_window}")
 
     c1, c2, c3, c4 = st.columns(4)
     with c1:
@@ -1277,15 +1390,6 @@ def render_gonogo_report(gonogo: dict[str, Any] | None, error: str | None = None
         metric_card("Temp avg", str(briefing.get("temp_avg") or "N/A"), "🌡️", "#f59e0b")
     with c4:
         metric_card("Mud impact", mud_impact, "🟤", "#d97706", "TAEL mm index")
-
-    briefing_message = briefing.get("message")
-    if briefing_message:
-        if verdict == "GO":
-            st.success(str(briefing_message))
-        elif verdict == "CAUTION":
-            st.warning(str(briefing_message))
-        else:
-            st.error(str(briefing_message))
 
     solar = metadata.get("solar_window")
     mud_status = metadata.get("mud_status")
@@ -1313,6 +1417,52 @@ def _altimetry_caption(res_data: dict) -> str | None:
     if isinstance(interpolated, int) and interpolated > 0 and isinstance(total, int):
         parts.append(f"{interpolated} of {total} elevation samples estimated from neighbours.")
     return " ".join(parts) or None
+
+
+def _weather_basis_caption(conditions: dict[str, Any]) -> str | None:
+    """Explain which hours and temperatures the reported weather figures represent."""
+    parts: list[str] = []
+    window = conditions.get("weather_window")
+    if isinstance(window, dict):
+        start = ext_cast(window.get("start"), int, None)
+        end = ext_cast(window.get("end"), int, None)
+        if start is not None and end is not None:
+            label = f"Ride window {start:02d}:00–{end:02d}:00"
+            basis = str(window.get("basis") or "").strip()
+            if basis:
+                label += f" ({basis})"
+            parts.append(label)
+    peak = str(conditions.get("max_temp_detected") or "").strip()
+    if peak and peak.upper() != "N/A":
+        parts.append(f"Peak {peak} in window")
+    day = str(conditions.get("day_temp_max") or "").strip()
+    if day and day.upper() != "N/A":
+        parts.append(f"Full-day peak {day}")
+    basis = str(conditions.get("max_temp_basis") or "").strip()
+    if basis:
+        parts.append(f"Basis: {basis}")
+    return " · ".join(parts) or None
+
+
+def _reference_conditions_caption(reference: dict[str, Any]) -> str | None:
+    """Summarize windowed temperature and rain provenance from a weather report."""
+    parts: list[str] = []
+    window_max = ext_cast(reference.get("window_temp_max"), float, None)
+    window_min = ext_cast(reference.get("window_temp_min"), float, None)
+    if window_max is not None and window_min is not None:
+        parts.append(f"Ride window {window_min:.1f}–{window_max:.1f} °C")
+    elif window_max is not None:
+        parts.append(f"Ride window peak {window_max:.1f} °C")
+    day_max = ext_cast(reference.get("day_temp_max"), float, None)
+    if day_max is not None:
+        parts.append(f"Full-day peak {day_max:.1f} °C")
+    rain = ext_cast(reference.get("window_rain_total_mm"), float, None)
+    if rain is not None:
+        parts.append(f"Ride window rain {rain:.1f} mm")
+    basis = str(reference.get("temperature_basis") or "").strip()
+    if basis:
+        parts.append(f"Basis: {basis}")
+    return " · ".join(parts) or None
 
 
 @st.dialog("Climb profile", icon=":material/show_chart:", width="medium")
@@ -1345,104 +1495,73 @@ def render_route_results(res_data: dict) -> None:
     score, status, badges = compute_readiness_score(info, conditions, logistics)
 
     intensity_label, intensity_color = compute_mission_intensity(info, conditions, logistics)
-    warning_items = build_warning_ribbon(info, conditions, logistics)
+    structured_warnings = res_data.get("warnings")
+    if not isinstance(structured_warnings, list):
+        structured_warnings = []
+    warning_items = build_warning_ribbon(info, conditions, logistics, structured_warnings)
 
     route_type = str(info.get("route_type", "Round Trip"))
     distance_km = info.get("distance_km", "N/A")
     ascent_m = info.get("ascent_m", "N/A")
     difficulty = info.get("difficulty", "N/A")
+    difficulty_label = short_difficulty_label(difficulty)
+    gonogo_card = gonogo_summary(res_data)
     target_date = res_data.get("target_date") or (
         (conditions.get("weather_meta") or {}).get("date_analyzed")
     )
 
     weather_data = (conditions.get("weather") or []) if conditions else []
     safety_advice = conditions.get("safety_advice", {}) if conditions else {}
-    mud_data = conditions.get("mud_risk", {}) if conditions else {}
     surface_analysis = info.get("surface_analysis", {}) or {}
 
-    weather_summary = safety_advice.get("status", "Stable") if safety_advice else "Stable"
-    surface_mix = "Mixed terrain" if surface_analysis else "Standard route"
+    section_intro("Mission summary")
 
-    st.markdown(
-        f"""
-        <div class="bs-hud">
-            <div class="bs-hud-top">
-                <div class="bs-hud-title-wrap">
-                    <div class="bs-hud-kicker">TACTICAL MISSION OVERVIEW</div>
-                    <div class="bs-hud-title">{route_type}</div>
-                </div>
-                {f'<div class="bs-hud-chip"><span>Analysis date</span><strong>{html.escape(str(target_date))}</strong></div>' if target_date else ""}
-            </div>
-            <div class="bs-hud-grid">
-                <div class="bs-hud-chip">
-                    <span>Distance</span>
-                    <strong>{distance_km} km</strong>
-                </div>
-                <div class="bs-hud-chip">
-                    <span>Ascent</span>
-                    <strong>{ascent_m} m</strong>
-                </div>
-                <div class="bs-hud-chip">
-                    <span>Difficulty</span>
-                    <strong>{difficulty}</strong>
-                </div>
-                <div class="bs-hud-chip">
-                    <span>Weather</span>
-                    <strong>{weather_summary}</strong>
-                </div>
-                <div class="bs-hud-chip">
-                    <span>Terrain</span>
-                    <strong>{surface_mix}</strong>
-                </div>
-                <div class="bs-hud-chip">
-                    <span>Readiness</span>
-                    <strong>{status}</strong>
-                </div>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    top_left, top_right = st.columns([1, 3])
-    with top_left:
-        render_mission_intensity_badge(intensity_label, intensity_color)
-    with top_right:
-        render_warning_ribbon(warning_items)
-
-    section_intro(
-        "Mission summary",
-        "High-level overview before diving into terrain, weather, mud, and support logistics.",
-    )
+    render_analysis_date_box(target_date)
+    render_mission_tags(intensity_label, intensity_color, warning_items)
 
     c0, c1 = st.columns([1.05, 2.15])
     with c0:
         render_score_card(score, status, badges)
+        if gonogo_card:
+            st.markdown('<div class="bs-grid-gap"></div>', unsafe_allow_html=True)
+            metric_card(
+                "Go/No-Go verdict",
+                gonogo_card["verdict"],
+                "🚦",
+                gonogo_card["color"],
+                html.escape(_strip_verdict_prefix(gonogo_card.get("reason") or "")),
+            )
+            with st.container(
+                horizontal=True, vertical_alignment="center", key="window_score_row_summary"
+            ):
+                render_window_score_help(key="window_score_help_summary")
+                st.caption(
+                    f"{gonogo_card['window_score']} · Best window: {gonogo_card['best_window']}"
+                )
 
     with c1:
         g1, g2, g3, g4 = st.columns(4)
         with g1:
-            metric_card("Distance", f"{distance_km} km", "📏", "#38bdf8", "Target route length")
+            metric_card("Distance", f"{distance_km} km", "📏", "#38bdf8", "Reported route length")
         with g2:
             metric_card("Ascent", f"{ascent_m} m", "⛰️", "#a78bfa", "Total elevation gain")
         with g3:
-            metric_card("Difficulty", str(difficulty), "⚡", "#f472b6", "Estimated route challenge")
+            metric_card(
+                "Difficulty", difficulty_label, "⚡", "#f472b6", "Estimated route challenge"
+            )
         with g4:
             metric_card("Route type", route_type, "🧭", "#22c55e", "Loop or A→B")
 
     st.markdown('<div class="bs-grid-gap"></div>', unsafe_allow_html=True)
 
     if surface_analysis:
-        section_intro(
-            "Terrain intelligence", "Surface mix, gradient profile, and tactical setup signals."
-        )
+        section_intro("Terrain intelligence")
 
         tactical = surface_analysis.get("tactical_briefing", {}) or {}
         terrain = tactical.get("terrain_analysis", {}) or {}
         metadata = surface_analysis.get("metadata", {}) or {}
         elevation_source = metadata.get("elevation_source")
 
-        max_gradient = tactical.get("max_gradient", terrain.get("max_gradient"))
         confidence = tactical.get("data_confidence", terrain.get("data_confidence"))
         technical = (
             tactical.get("technical_difficulty") or terrain.get("technical_difficulty") or {}
@@ -1451,14 +1570,12 @@ def render_route_results(res_data: dict) -> None:
             technical = {}
 
         noise_floor = terrain.get("noise_floor_m")
-        profile_points = terrain.get("profile_points")
         profile_length_m = terrain.get("profile_length_m")
         profile_length_km = None
         if isinstance(profile_length_m, (int, float)) and not isinstance(profile_length_m, bool):
             profile_length_km = profile_length_m / 1000.0
-        terrain_warnings = [str(warning) for warning in (terrain.get("warnings", []) or [])]
 
-        r1, r2, r3, r4 = st.columns(4)
+        r1, r2, r3 = st.columns(3)
 
         with r1:
             metric_card(
@@ -1484,16 +1601,8 @@ def render_route_results(res_data: dict) -> None:
                 "#f87171",
                 "Climbing intensity",
             )
-        with r4:
-            metric_card(
-                "Max gradient",
-                f"{max_gradient}%" if max_gradient is not None else "N/A",
-                "⚡",
-                "#facc15",
-                "Steepest measured pitch",
-            )
 
-        q1, q2, q3, q4 = st.columns(4)
+        q1, q2, q3 = st.columns(3)
 
         with q1:
             confidence_sub = (
@@ -1530,14 +1639,6 @@ def render_route_results(res_data: dict) -> None:
                 "🛰️",
                 "#60a5fa",
                 "Analyzed route geometry",
-            )
-        with q4:
-            metric_card(
-                "Profile points",
-                str(profile_points) if profile_points is not None else "N/A",
-                "🔬",
-                "#fbbf24",
-                "Usable elevation samples",
             )
 
         if elevation_source:
@@ -1576,11 +1677,6 @@ def render_route_results(res_data: dict) -> None:
                             st.caption(
                                 "An elevation profile is available only for climbs of at least 1.00 km."
                             )
-
-        if terrain_warnings:
-            with st.expander("Terrain warnings", expanded=True):
-                for warning in terrain_warnings:
-                    st.warning(warning)
 
         surfaces = surface_analysis.get("surface_breakdown", []) or []
         if surfaces:
@@ -1639,13 +1735,6 @@ def render_route_results(res_data: dict) -> None:
 
                 if setup.get("knob_choice"):
                     st.caption(f"Tread choice: **{setup['knob_choice']}**")
-                confidence = setup.get("confidence")
-                model_basis = setup.get("model_basis")
-                if confidence or model_basis:
-                    st.caption(
-                        f"Model: **{confidence or 'N/A'}** confidence"
-                        + (f" — {model_basis}" if model_basis else "")
-                    )
 
                 advice = [str(item) for item in (setup.get("advice") or [])]
                 if advice:
@@ -1658,11 +1747,14 @@ def render_route_results(res_data: dict) -> None:
                         "This bike/setup may not be fully compatible with the current route profile."
                     )
 
+                terrain_warning_texts = {
+                    str(warning) for warning in (terrain.get("warnings", []) or [])
+                }
                 warnings = []
                 for warning in list(setup.get("warnings") or []) + list(
                     mechanical.get("safety_warnings") or []
                 ):
-                    if warning and warning not in terrain_warnings and warning not in warnings:
+                    if warning and warning not in terrain_warning_texts and warning not in warnings:
                         warnings.append(warning)
                 for warning in warnings:
                     st.warning(warning)
@@ -1717,10 +1809,7 @@ def render_route_results(res_data: dict) -> None:
                     )
 
     if weather_data:
-        section_intro(
-            "Weather & safety",
-            "Full-day tactical conditions for confidence, pacing, and kit planning.",
-        )
+        section_intro("Weather & safety")
 
         with st.expander("Forecast details", expanded=True):
             peak_temp = None
@@ -1730,15 +1819,23 @@ def render_route_results(res_data: dict) -> None:
                 peak_temp = max(peak_temp or -999, ext_cast(w.get("temp"), float, -999))
                 max_rain = max(max_rain or -999, ext_cast(w.get("rain_prob"), float, -999))
 
+            reported_peak = str(conditions.get("max_temp_detected") or "").strip()
+            if reported_peak and reported_peak.upper() != "N/A":
+                peak_label = reported_peak
+            elif peak_temp != -999:
+                peak_label = f"{peak_temp:.1f} °C"
+            else:
+                peak_label = "N/A"
+
             t1, t2, t3 = st.columns(3)
 
             with t1:
                 metric_card(
                     "Peak temp",
-                    f"{peak_temp if peak_temp != -999 else 'N/A'} °C",
+                    peak_label,
                     "🌡️",
                     "#f97316",
-                    "Max forecast temperature",
+                    "Peak temperature in the ride window",
                 )
             with t2:
                 metric_card(
@@ -1756,6 +1853,10 @@ def render_route_results(res_data: dict) -> None:
                     "#f59e0b",
                     "Wind exposure index from the worst forecast hour",
                 )
+
+            weather_basis = _weather_basis_caption(conditions)
+            if weather_basis:
+                st.caption(weather_basis)
 
             render_weather_tiles_native(weather_data)
 
@@ -1783,14 +1884,15 @@ def render_route_results(res_data: dict) -> None:
                 st.write("Weather chart unavailable.")
 
             if safety_advice:
+                safety_status_text = str(safety_advice.get("status", "N/A"))
                 left, right = st.columns([1, 2])
                 with left:
                     metric_card(
-                        "Safety status",
-                        str(safety_advice.get("status", "N/A")),
+                        "Weather threshold status",
+                        safety_status_text,
                         "🛡️",
-                        "#22c55e" if status == "Go" else "#f59e0b",
-                        "Operational decision signal",
+                        safety_status_color(safety_status_text),
+                        weather_status_detail(safety_status_text),
                     )
                 with right:
                     st.info(
@@ -1800,9 +1902,7 @@ def render_route_results(res_data: dict) -> None:
 
     mud_data = conditions.get("mud_risk", {}) if conditions else {}
     if mud_data:
-        section_intro(
-            "Mud & environmental risk", "Trail rideability, traction, and preservation signals."
-        )
+        section_intro("Mud & environmental risk")
 
         if str(mud_data.get("status", "")).lower() == "error":
             st.error(mud_data.get("message", "Mud analysis unavailable."))
@@ -1943,19 +2043,13 @@ def render_route_results(res_data: dict) -> None:
     gonogo = res_data.get("ride_window_planner")
     gonogo_error = res_data.get("ride_window_planner_error")
     if gonogo or gonogo_error:
-        section_intro(
-            "Go/No-Go ride window",
-            "Heuristic daylight, weather, and TAEL mud-risk planning signal. Verify local conditions before riding.",
-        )
+        section_intro("Go/No-Go ride window")
         render_gonogo_report(gonogo, gonogo_error)
 
     nutrition = logistics.get("nutrition_plan", {}) if logistics else {}
     if nutrition:
         briefing_nut = nutrition.get("mission_nutrition_briefing", {}) or {}
-        section_intro(
-            "Nutrition & hydration",
-            "Fueling strategy aligned with distance, intensity, and environmental load.",
-        )
+        section_intro("Nutrition & hydration")
         with st.expander("Fueling details", expanded=True):
             fluids = briefing_nut.get("fluids", {}) or {}
             carbs = briefing_nut.get("carbohydrates", {}) or {}

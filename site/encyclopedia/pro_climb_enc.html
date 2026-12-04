@@ -10,7 +10,7 @@
     <link rel="canonical" href="https://hifly81.github.io/bikescout/encyclopedia/pro_climb_enc.html" />
     <link rel="icon" type="image/svg+xml" href="../images/favicon.svg">
     <meta property="og:title" content="BikeScout | Tactical Cycling Intelligence">
-    <meta property="og:description" content="Stop guessing. Analyze soil drainage, technical grade and elevation with the first AI-powered cycling scout.">
+    <meta property="og:description" content="Stop guessing. Review route conditions, technical grade hints, elevation and ride windows before you ride.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://hifly81.github.io/bikescout/encyclopedia/pro_climb_enc.html">
     <meta property="og:image" content="https://hifly81.github.io/bikescout/images/preview.png">
@@ -30,13 +30,13 @@
   "@type": "SoftwareApplication",
   "name": "BikeScout",
   "alternateName": "BikeScout Tactical Intelligence",
-  "description": "Advanced AI for tactical cycling intelligence. Features predictive mud logic, S-Scale terrain grading, and real-time OSM data analysis for AI-powered route planning.",
+  "description": "Open-source cycling route planner with heuristic mud analysis, technical grade hints, weather ride windows and GPX export for MTB, gravel, road and e-bike riders.",
   "applicationCategory": "MapApplication, HealthApplication",
   "operatingSystem": "Independent",
   "downloadUrl": "https://github.com/hifly81/bikescout",
   "license": "https://www.gnu.org/licenses/agpl-3.0-standalone.html",
   "softwareVersion": "1.8.0",
-  "keywords": "AI, cycling intelligence, predictive mud logic, S-Scale MTB, OpenStreetMap AI, tactical cycling",
+  "keywords": "AI, cycling intelligence, heuristic mud analysis, technical grade hints, OpenStreetMap, tactical cycling",
   "author": {
     "@type": "Person",
     "name": "hifly81",
@@ -49,14 +49,14 @@
     "availability": "https://schema.org/InStock"
   },
   "featureList": [
-    "Predictive Mud Logic: AI analysis of soil and weather to predict trail conditions.",
-    "S-Scale Grading: Technical terrain classification from S0 to S5.",
-    "MCP Integration: Model Context Protocol for Claude, ChatGPT, and Cursor.",
-    "Tactical POI Discovery: Real-time identification of strategic water points and shelters.",
-    "Dynamic GPX Generation: Tailored routing based on technical skill and bike type."
+    "Mud Heuristic: 72-hour weather history with route-surface and slope proxies, reported in millimetres with low confidence.",
+    "Technical Grade Hints: OSM tags when present, otherwise confidence-scored surface and gradient inference.",
+    "MCP Integration: Typed Model Context Protocol tools for MCP-compatible clients.",
+    "Tactical POI Discovery: Route-area search for water points, shelters and other logistics.",
+    "Dynamic GPX Generation: Routed tracks exported with a tactical briefing."
   ],
   "screenshot": "https://hifly81.github.io/bikescout/images/preview.png",
-  "softwareRequirements": "Python 3.10+, MCP Client (Claude Desktop, etc.)"
+  "softwareRequirements": "Python 3.10+; ORS_API_KEY for routing and geocoding; local GGUF model for the GUI chat planner"
 }
 </script>
 
@@ -111,7 +111,7 @@
     </header>
 
     <div class="article-content">
-        <p>In cycling, not all meters climbed are equal. A 500m ascent on a paved road feels different from 500m on rough off-road terrain. BikeScout classifies significant climbs with a <strong>transparent heuristic score</strong> based on elevation gain, distance and average gradient. These labels are planning aids, not official UCI race classifications.</p>
+        <p>In cycling, not all meters climbed are equal. A 500m ascent on a paved road feels different from 500m on rough off-road terrain. BikeScout classifies significant climbs with a <strong>transparent heuristic score</strong> based on elevation gain, distance and average gradient.</p>
 
         <h2>How BikeScout Detects Climbs</h2>
         <p>Climb detection starts from the route elevation profile. BikeScout smooths elevation, identifies ascending segments, and keeps climbs that are meaningful enough to affect pacing, nutrition and bike setup. Very small bumps are ignored to avoid noisy micro-categories.</p>
@@ -122,10 +122,11 @@
         <div class="formula-card">
             Score = (Total_Gain_m * Avg_Gradient_percent) / 10 <br>
             Category is assigned from score and gain thresholds (HC/Cat 1-4) <br>
-            category_system = "bikescout_heuristic"
+            category_system = "bikescout.race.climb.v1" <br>
+            terrain engine: "bikescout.terrain.fiets.v1"
         </div>
 
-        <p>For terrain analysis, BikeScout also uses a FIETS-style index in the terrain engine to describe climb difficulty. Different tools can expose different detail levels, but they share the same principle: transparent, deterministic heuristics rather than hidden claims.</p>
+        <p>For terrain analysis, BikeScout uses a FIETS-style index (<code>gain²/(length × 10) + max(0, (summit − 1000)/1000)</code>) under a separate versioned model ID. Race analysis and terrain scouting intentionally keep different scoring models; the IDs make that divergence explicit rather than implying one universal metric.</p>
 
         <h2>Category Thresholds</h2>
         <p>The race-analysis heuristic uses these planning thresholds:</p>
@@ -138,8 +139,8 @@
             <li><strong>Category 4:</strong> Smaller but still meaningful climbs above the minimum filter.</li>
         </ul>
 
-        <h2>Geodesic Precision</h2>
-        <p>Gradient calculations depend on horizontal distance. BikeScout uses geodesic distance over the route geometry, so gradient and climb metrics better reflect real-world effort than flat-map approximations.</p>
+        <h2>Distance Basis</h2>
+        <p>Gradient calculations depend on horizontal distance. Race analysis uses <code>geopy.distance.geodesic</code> on smoothed segments; terrain scouting uses Haversine on route geometry. Both avoid flat-map approximations, and both remain estimates from the supplied GPX or routing data.</p>
 
 
         <div class="mt-16 flex flex-wrap gap-4">
@@ -156,8 +157,8 @@
     </div>
     
     <div class="mb-4">
-        Licensed under <a href="https://github.com/hifly81/bikescout/blob/main/LICENSE" class="text-slate-400 hover:text-white transition-colors">AGPL-3.0</a> // 
-        Data by <span class="text-slate-500">OSM - ORS - Open-Meteo</span>
+        Licensed under <a href="https://github.com/hifly81/bikescout/blob/main/LICENSE" class="text-slate-400 hover:text-white transition-colors">AGPL-3.0-only</a> //
+        Data by <span class="text-slate-500">OSM - ORS/HeiGIT - Nominatim - Open-Meteo</span>
     </div>
 
     <div class="max-w-2xl mx-auto opacity-50">

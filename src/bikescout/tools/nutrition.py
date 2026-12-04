@@ -35,6 +35,9 @@ NUTRITION_REFERENCES: tuple[str, ...] = (
     "initial fluid plan 400-800 ml/h, adjusted to the individual sweat rate.",
     "Maughan & Shirreffs (2008) and Baker et al. (2019) sweat-composition data: "
     "sweat sodium concentration spans roughly 460-1840 mg/L.",
+    "Yanovich, Ketko & Charkoudian (2020), Physiology 35(3):177-184: most sex "
+    "differences in exercise sweat rate reflect body size and heat production; "
+    "female maximal sweating capacity can be lower at very high heat loads.",
 )
 
 
@@ -46,10 +49,14 @@ class NutritionConfig:
     default_intensity_score: int = 2
     default_duration_hours: float = 1.0
     default_temp_c: float = 20.0
-    # Gender alone is not a supported basis for sweat-rate differences; the
-    # rider can supply a measured rate instead. The factor is kept at 1.0.
+    # Population-level planning heuristic for unmeasured fluid estimates only.
+    # Most sex differences in sweat rate follow body mass and metabolic heat
+    # production; a small female adjustment is applied only under high heat load
+    # where maximal sweating capacity may differ. A measured rate always wins.
     male_gender_factor: float = 1.0
-    non_male_gender_factor: float = 1.0
+    female_gender_factor: float = 0.9
+    gender_factor_min_intensity: int = 4
+    gender_factor_min_temp_c: float = 30.0
     sweat_rate_multiplier: float = 1.0
     estimated_fluid_min_ml_per_hour: float = 400.0
     estimated_fluid_max_ml_per_hour: float = 800.0
@@ -110,9 +117,9 @@ class NutritionService:
             return {"status": "Error", "error_message": str(exc)}
 
         gender_factor = (
-            self.config.male_gender_factor
-            if gender == "male"
-            else self.config.non_male_gender_factor
+            self._gender_factor(gender, temp_c, intensity_score)
+            if sweat_rate is None
+            else self.config.male_gender_factor
         )
         intensity_factor = self._intensity_factor(intensity_score)
 
@@ -121,7 +128,7 @@ class NutritionService:
             temp_c=temp_c,
             intensity_factor=intensity_factor,
             weight_kg=weight_kg,
-            gender_factor=gender_factor,
+            gender_factor=self.config.male_gender_factor,
         )
         sweat_rate_source = "measured" if sweat_rate is not None else "estimated"
         if sweat_rate is None:
@@ -129,6 +136,14 @@ class NutritionService:
                 max(estimated_fluid_ml, self.config.estimated_fluid_min_ml_per_hour),
                 self.config.estimated_fluid_max_ml_per_hour,
             )
+            if gender_factor != self.config.male_gender_factor:
+                avg_hourly_fluid = min(
+                    max(
+                        avg_hourly_fluid * gender_factor,
+                        self.config.estimated_fluid_min_ml_per_hour,
+                    ),
+                    self.config.estimated_fluid_max_ml_per_hour,
+                )
         else:
             avg_hourly_fluid = sweat_rate
         total_fluid_l = (avg_hourly_fluid * duration_hours) / 1000.0
@@ -171,12 +186,18 @@ class NutritionService:
                 "self-reported and is not a clinical prescription."
             )
         else:
+            gender_basis = (
+                "A conservative female high-heat adjustment is applied within that range. "
+                if gender_factor != self.config.male_gender_factor
+                else "Gender is recorded but does not adjust the estimate under these conditions. "
+            )
             basis = (
                 "Fluid target is a population estimate from rider mass, air temperature and "
                 "intensity, bounded to the published "
                 f"{self.config.estimated_fluid_min_ml_per_hour:g}-"
                 f"{self.config.estimated_fluid_max_ml_per_hour:g} ml/h planning range. "
-                "Carbohydrate tiers follow published 30-90 g/h ranges; sodium uses the "
+                + gender_basis
+                + "Carbohydrate tiers follow published 30-90 g/h ranges; sodium uses the "
                 "self-reported sweat profile."
             )
             confidence = "low"
@@ -184,6 +205,11 @@ class NutritionService:
                 "No measured sweat rate: fluid target is a population estimate; sodium profile "
                 "is self-reported. Validate with a timed weigh-in before an event."
             )
+            if gender_factor != self.config.male_gender_factor:
+                uncertainty += (
+                    " The gender adjustment is an uncalibrated population prior, not a "
+                    "personalised prediction; a measured sweat rate overrides it."
+                )
         if normalized_basis != "ride_window":
             uncertainty += (
                 f" Temperature basis is '{normalized_basis}', not the ride window; "
@@ -202,6 +228,7 @@ class NutritionService:
             "intensity_score": intensity_score,
             "weight_kg": weight_kg,
             "gender": gender,
+            "gender_factor": gender_factor,
             "sweat_profile": normalized_profile,
             "sweat_rate_ml_per_hour": sweat_rate,
             "sweat_rate_source": sweat_rate_source,
@@ -233,6 +260,25 @@ class NutritionService:
                 "references": list(NUTRITION_REFERENCES),
             },
         }
+
+    def _gender_factor(self, gender: str, temp_c: float, intensity_score: int) -> float:
+        """Return the population heuristic for unmeasured fluid planning.
+
+        Sex differences in whole-body sweat rate are largely explained by body
+        mass and metabolic heat production, both already represented in the
+        estimate. A conservative female adjustment is applied only at high heat
+        load, where maximal sweating capacity may differ, and is overridden by
+        any rider-supplied measured sweat rate.
+        """
+        if gender != "female":
+            return self.config.male_gender_factor
+        high_heat_load = (
+            temp_c >= self.config.gender_factor_min_temp_c
+            and intensity_score >= self.config.gender_factor_min_intensity
+        )
+        if not high_heat_load:
+            return self.config.male_gender_factor
+        return self.config.female_gender_factor
 
     def _avg_hourly_fluid_ml(
         self,

@@ -106,8 +106,8 @@
         "reference_hour": "Calculated window 07-13"
       },
       "safety_advice": {
-        "status": "🟢 [GO]",
-        "message": "Ideal conditions: Low wind, dry, and safe.",
+        "status": "CLEAR",
+        "message": "No weather threshold exceeded in the available forecast: rain up to 2 mm, rain probability up to 30%, wind risk score up to 35 and wind speed up to 25 km/h. This is a weather check, not a Go/No-Go verdict. Verify conditions locally.",
         "wind_risk_score": 8.2,
         "gear_advice": "Standard (Short sleeves, summer bibs, light base layer)"
       }

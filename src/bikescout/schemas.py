@@ -39,7 +39,10 @@ class RiderProfile(BaseModel):
     )
     gender: Literal["male", "female"] = Field(
         "male",
-        description="User's gender.",
+        description=(
+            "User's gender. Used only as a conservative high-heat adjustment to "
+            "unmeasured fluid estimates; a measured sweat rate takes precedence."
+        ),
         json_schema_extra={"examples": ["male", "female"]},
     )
     fitness_level: Literal["beginner", "intermediate", "pro"] = Field(
@@ -549,7 +552,12 @@ class ReferenceConditions(BaseModel):
 
 class SafetyAdvice(BaseModel):
     status: str = Field(
-        ..., description="Visual alert status indicator (e.g. [GO], [WATCH], [UNAVAILABLE])"
+        ...,
+        description=(
+            "Weather-threshold status, not a Go/No-Go verdict. Values: CLEAR, WATCH, CAUTION, "
+            "NOT RECOMMENDED, UNAVAILABLE. CLEAR means no fixed threshold was exceeded in the "
+            "analyzed forecast."
+        ),
     )
     message: str = Field(..., description="Human-readable safety assessment")
     wind_risk_score: float | None = Field(
@@ -669,9 +677,15 @@ class EnvironmentalBriefing(BaseModel):
 class PlannerReport(BaseModel):
     """The final tactical verdict and timing recommendations."""
 
-    verdict: str = Field(..., description="Final decision: GO, WATCH, or NO-GO")
+    verdict: str = Field(..., description="Final decision: GO, CAUTION, or NO-GO")
     tactical_color: str = Field(..., description="Visual risk indicator (GREEN, YELLOW, RED)")
-    confidence_score: str = Field(..., description="AI confidence level in the prediction (0-100)")
+    confidence_score: str = Field(
+        ...,
+        description=(
+            "Heuristic suitability score of the best daylight window (0-100), not a "
+            "statistical confidence level; above 75 is GO, above 40 is CAUTION"
+        ),
+    )
     best_window: str = Field(..., description="The optimal time range for the activity")
     environmental_briefing: EnvironmentalBriefing = Field(
         ..., description="Summary of weather conditions"

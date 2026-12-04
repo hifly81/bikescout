@@ -39,7 +39,7 @@
             "operatingSystem": "Independent",
             "downloadUrl": "https://github.com/hifly81/bikescout",
             "license": "https://www.gnu.org/licenses/agpl-3.0-standalone.html",
-            "softwareVersion": "1.8.0",
+            "softwareVersion": "1.9.0",
             "keywords": "AI, cycling intelligence, heuristic mud analysis, technical grade hints, OpenStreetMap, tactical cycling",
             "author": {
                 "@type": "Person",
@@ -355,13 +355,13 @@
                                     </div>
                                 </li>
                                 <li style="margin-bottom: 1.5rem;">
-                                    Install the project and its development dependencies from the checkout:
+                                    Install the project and its runtime dependencies from the checkout:
                                     <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
-                                        <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="gui-env">uv sync --extra test --extra dev</code></pre>
+                                        <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="gui-env">uv sync</code></pre>
                                         <button onclick="copyToClipboard('gui-env', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
                                     </div>
                                     <p style="font-size: 0.8rem; color: #64748b; margin-top: 0.5rem;">
-                                        <code>pip install bikescout</code> is available from PyPI for package-only use; the site, agent skills and Docker files require the source checkout.
+                                        <code>pip install bikescout</code> is available from PyPI for package-only use; the site, agent skills and Docker files require the source checkout. The <code>test</code> and <code>dev</code> extras are only needed for the checks in Debugging and Testing.
                                     </p>
                                 </li>
                                 <li style="margin-bottom: 1.5rem;">
@@ -437,13 +437,13 @@
                             </div>
                         </li>
                         <li style="margin-bottom: 1.5rem;">
-                            Install the project and its dependencies from the checkout (this also installs the <code>bikescout</code> command used below):
+                            Install the project and its runtime dependencies from the checkout (this also installs the <code>bikescout</code> command used below):
                             <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
-                                <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="mcp-venv">uv sync --extra test --extra dev</code></pre>
+                                <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="mcp-venv">uv sync</code></pre>
                                 <button onclick="copyToClipboard('mcp-venv', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
                             </div>
                             <p style="font-size: 0.8rem; color: #64748b; margin-top: 0.5rem;">
-                                <code>pip install bikescout</code> is sufficient for package-only MCP use; the committed agent configs launch <code>uv run bikescout</code>.
+                                <code>pip install bikescout</code> is sufficient for package-only MCP use; the committed agent configs launch <code>uv run bikescout</code>. The <code>test</code> and <code>dev</code> extras are only needed for the checks in Debugging and Testing.
                             </p>
                         </li>
                     </ol>
@@ -677,12 +677,30 @@
 
 
                     <div id="debug" class="mb-12">
-                        <h2 class="text-3xl font-bold text-white mb-6 border-b border-slate-700 pb-2">Debugging and Testing</h2>
-                <p class="text-slate-400 mb-6">You can test BikeScout using the <a href="https://github.com/modelcontextprotocol/inspector">MCP Inspector</a>, a web-based tool for testing MCP servers.
-                    To launch the inspector and interact with the tools manually, run the following command from the root directory:
+                        <h2 class="text-3xl font-bold text-white mb-6 border-b border-slate-700 pb-2">Debugging and Testing for Contributors</h2>
+                        <p class="text-slate-400 mb-6">
+                            Use this setup to verify a contribution locally before opening a pull request. Install the contributor extras, enable the git hook, then use the <a href="https://github.com/modelcontextprotocol/inspector">MCP Inspector</a> for manual tool checks or run the offline test suite. Keep keys in a local, untracked <code>.env</code>.
+                        </p>
 
                         <div style="background-color: #1e293b; padding: 1.5rem; border-radius: 0.5rem; border: 1px solid #334155;">
                         <ol style="list-style-type: decimal; padding-left: 1.25rem; color: #e2e8f0;">
+                        <li style="margin-bottom: 1.5rem;">
+                            Install the contributor dependencies from the checkout:
+                            <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
+                                <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="debug-install">uv sync --extra test --extra dev</code></pre>
+                                <button onclick="copyToClipboard('debug-install', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
+                            </div>
+                            <p style="font-size: 0.8rem; color: #64748b; margin-top: 0.5rem;">
+                                Add <code>--extra observability</code> to this command if you want to trace the Chat Planner with Langfuse; see the configuration step below.
+                            </p>
+                        </li>
+                        <li style="margin-bottom: 1.5rem;">
+                            Install the pre-commit hooks:
+                            <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
+                                <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="debug-lefthook">uv run lefthook install</code></pre>
+                                <button onclick="copyToClipboard('debug-lefthook', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
+                            </div>
+                        </li>
                         <li style="margin-bottom: 1.5rem;">
                             Put <code>ORS_API_KEY</code> in a local <code>.env</code> (or export it for this shell):
                             <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
@@ -703,7 +721,34 @@
                     </div>
 
                         <div id="debug3" class="mb-12">
+                            <h3 class="text-xl font-semibold text-slate-200 mb-4 flex items-center">
+                                Optional Langfuse Tracing
+                            </h3>
+                            <p class="text-slate-400 mb-4">
+                                Contributors can trace Chat Planner runs to debug argument parsing and tool orchestration. Install the extra and configure a local, untracked <code>.env</code>:
+                            </p>
+                            <div style="background-color: #1e293b; padding: 1.5rem; border-radius: 0.5rem; border: 1px solid #334155;">
+                                <ol style="list-style-type: decimal; padding-left: 1.25rem; color: #e2e8f0;">
+                                    <li style="margin-bottom: 1.5rem;">
+                                        Install the observability extra:
+                                        <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
+                                            <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="debug-langfuse-extra">uv sync --extra observability</code></pre>
+                                            <button onclick="copyToClipboard('debug-langfuse-extra', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
+                                        </div>
+                                    </li>
+                                    <li style="margin-bottom: 0;">
+                                        Set the tracing variables in <code>.env</code>; use <code>BIKESCOUT_LANGFUSE_ENABLED=0</code> to disable tracing. Without the extra or both keys, tracing is a no-op.
+                                        <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
+                                            <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="debug-langfuse-env">LANGFUSE_PUBLIC_KEY=pk-lf-...
+LANGFUSE_SECRET_KEY=sk-lf-...
+LANGFUSE_BASE_URL=https://cloud.langfuse.com
+BIKESCOUT_LANGFUSE_ENABLED=1</code></pre>
+                                            <button onclick="copyToClipboard('debug-langfuse-env', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
+                                        </div>
+                                    </li>
+                                </ol>
                             </div>
+                        </div>
 
 
                         <div id="debug2" class="mb-12">
@@ -736,6 +781,18 @@
                                             <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="test-run-coverage">uv run pytest --cov=src/bikescout --cov-fail-under=80</code></pre>
                                             <button onclick="copyToClipboard('test-run-coverage', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
                                         </div>
+                                    </li>
+                                    <li style="margin-bottom: 1.5rem;">
+                                        Run lint, format and type checks on Python changes:
+                                        <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
+                                            <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="test-quality-gates">uv run ruff check --fix src/bikescout
+uv run ruff format src/bikescout
+uv run pyright</code></pre>
+                                            <button onclick="copyToClipboard('test-quality-gates', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
+                                        </div>
+                                        <p style="font-size: 0.8rem; color: #64748b; margin-top: 0.5rem;">
+                                            Lefthook runs these gates on staged <code>src/**/*.py</code> files. No <code>--no-verify</code> and no push.
+                                        </p>
                                     </li>
 
                                 </ol>

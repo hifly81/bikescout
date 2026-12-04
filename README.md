@@ -3,7 +3,7 @@
 ### Open-source AI cycling route planner for MTB, gravel, road and e-bike riders
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-red.svg)](https://www.gnu.org/licenses/agpl-3.0)
-[![Version](https://img.shields.io/badge/Version-1.8.0-green.svg)](https://github.com/hifly81/bikescout/releases)
+[![Version](https://img.shields.io/badge/Version-1.9.0-green.svg)](https://github.com/hifly81/bikescout/releases)
 ![Python](https://img.shields.io/badge/python-3.10-blue.svg)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=flat-square)](http://makeapullrequest.com)
 
@@ -117,49 +117,6 @@ Contributions are what make the open-source community such an amazing place to l
    - Push the branch (`git push -u origin feature/AmazingFeature`) and open a Pull Request describing the change and the checks you ran.
    - Discuss changes to public MCP tool signatures, tool names or Streamlit session keys in an issue before opening the PR.
 
-### Development setup
-
-Install the test, development and optional observability extras:
-
-```bash
-uv sync --extra test --extra dev --extra observability
-```
-
-Create the local environment file:
-
-```bash
-cp .env.example .env
-```
-
-Fill in the values you need; never commit `.env` or client configs containing keys:
-
-```dotenv
-# Required for routing, geocoding and POIs
-ORS_API_KEY=your_ors_key_here
-
-# Optional Langfuse tracing for the Chat Planner
-LANGFUSE_PUBLIC_KEY=pk-lf-...
-LANGFUSE_SECRET_KEY=sk-lf-...
-LANGFUSE_BASE_URL=https://cloud.langfuse.com
-BIKESCOUT_LANGFUSE_ENABLED=1
-
-# Optional Ride Log location
-BIKESCOUT_RIDE_LOG_PATH=~/.bikescout/ride_log.sqlite
-```
-
-#### Run the GUI
-
-```bash
-uv run streamlit run src/bikescout/app.py
-```
-
-Optional Streamlit flags:
-
-```bash
-uv run streamlit run src/bikescout/app.py --server.headless true --server.port 8501
-```
-
-Langfuse tracing covers the Chat Planner; set `BIKESCOUT_LANGFUSE_ENABLED=0` to disable it. Without the `observability` extra or the Langfuse keys, tracing degrades to a no-op. The Ride Log defaults to `~/.bikescout/ride_log.sqlite`; set `BIKESCOUT_RIDE_LOG_PATH` to use another local path.
 
 ### Coding Standards
 - Please follow [PEP 8](https://peps.python.org/pep-0008/) for Python code.

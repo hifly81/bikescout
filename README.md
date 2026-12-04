@@ -110,9 +110,6 @@ BikeScout handles multi-step requests. It combines real-time data with cycling-s
 ### Post-ride analysis and terrain truth
 * *"Analyze my ride from 2026-04-12. Compare my average speed with the mud risk at that time and tell me whether the terrain conditions explain the slow pace."*
 
-### Ride Log
-
-Successful guided and chat missions are stored locally in `~/.bikescout/ride_log.sqlite`. Open the **Ride Log** tab to reopen a saved route, rate how well it matched, and record post-ride feedback. Chat Planner feedback is linked to the original Langfuse trace when tracing is enabled; feedback otherwise stays local.
 
 ## How BikeScout compares
 

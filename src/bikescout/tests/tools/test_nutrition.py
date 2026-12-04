@@ -298,7 +298,7 @@ def test_get_nutrition_plan_reports_humidity_and_temperature_basis(service):
     assert briefing["inputs_used"]["relative_humidity_pct"] == 70.0
 
 
-def test_get_nutrition_plan_gender_alone_does_not_change_fluid(service):
+def test_get_nutrition_plan_gender_does_not_change_fluid_outside_high_heat(service):
     kwargs = {
         "duration_hours": 2.0,
         "temp_c": 20.0,
@@ -312,6 +312,41 @@ def test_get_nutrition_plan_gender_alone_does_not_change_fluid(service):
         male["mission_nutrition_briefing"]["fluids"]
         == female["mission_nutrition_briefing"]["fluids"]
     )
+    assert female["mission_nutrition_briefing"]["inputs_used"]["gender_factor"] == 1.0
+
+
+def test_get_nutrition_plan_female_gender_reduces_unmeasured_high_heat_fluid(service):
+    kwargs = {
+        "duration_hours": 2.0,
+        "temp_c": 32.0,
+        "intensity_score": 4,
+        "weight_kg": 70.0,
+        "sweat_profile": "standard",
+    }
+    male = service.get_nutrition_plan(**kwargs, gender="male")["mission_nutrition_briefing"]
+    female = service.get_nutrition_plan(**kwargs, gender="female")["mission_nutrition_briefing"]
+    assert male["fluids"]["hourly_average_ml"] == 800
+    assert female["fluids"]["hourly_average_ml"] == 720
+    assert female["electrolytes"]["hourly_sodium_mg"] < male["electrolytes"]["hourly_sodium_mg"]
+    assert female["inputs_used"]["gender_factor"] == 0.9
+    assert "conservative female high-heat adjustment" in female["data_basis"]
+    assert "uncalibrated population prior" in female["uncertainty_note"]
+
+
+def test_get_nutrition_plan_measured_sweat_rate_overrides_gender_factor(service):
+    kwargs = {
+        "duration_hours": 2.0,
+        "temp_c": 32.0,
+        "intensity_score": 4,
+        "weight_kg": 70.0,
+        "sweat_profile": "standard",
+        "gender": "female",
+        "sweat_rate_ml_per_hour": 700.0,
+    }
+    briefing = service.get_nutrition_plan(**kwargs)["mission_nutrition_briefing"]
+    assert briefing["fluids"]["hourly_average_ml"] == 700
+    assert briefing["inputs_used"]["gender_factor"] == 1.0
+    assert "rider-provided measured sweat rate" in briefing["data_basis"]
 
 
 def test_get_nutrition_plan_low_sweat_profile_changes_sodium(service):

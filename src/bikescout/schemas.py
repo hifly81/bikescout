@@ -39,7 +39,10 @@ class RiderProfile(BaseModel):
     )
     gender: Literal["male", "female"] = Field(
         "male",
-        description="User's gender.",
+        description=(
+            "User's gender. Used only as a conservative high-heat adjustment to "
+            "unmeasured fluid estimates; a measured sweat rate takes precedence."
+        ),
         json_schema_extra={"examples": ["male", "female"]},
     )
     fitness_level: Literal["beginner", "intermediate", "pro"] = Field(
@@ -416,6 +419,14 @@ class TireSetupRecommendation(BaseModel):
         None,
         description="Short description of the model and its calibration status",
     )
+    pressure_bounds_psi: dict[str, float] | None = Field(
+        default=None,
+        description="Physical low/high PSI bounds applied to the recommendation",
+    )
+    calibration_note: str | None = Field(
+        default=None,
+        description="Explicit note on heuristic calibration and input completeness",
+    )
     tactical_display: str = Field(
         ..., description="Human-readable tactical string with differential pressures"
     )
@@ -506,7 +517,27 @@ class ReferenceConditions(BaseModel):
     wind_gusts: float = Field(..., description="Wind gusts at the reference hour in km/h")
     wind_direction: int = Field(..., description="Wind bearing at the reference hour in degrees")
     reference_hour_local: str = Field(..., description="Local reference hour in HH:MM format")
-    temp_max: float = Field(..., description="Highest forecast temperature of the analyzed day")
+    temp_max: float | None = Field(
+        None,
+        description="Peak temperature of the analyzed window: the full day before windowing, then the ride window",
+    )
+    day_temp_max: float | None = Field(
+        None, description="Full-day peak temperature, retained when the forecast is windowed"
+    )
+    window_temp_max: float | None = Field(
+        None, description="Peak temperature inside the ride window; null outside a windowed payload"
+    )
+    window_temp_min: float | None = Field(
+        None,
+        description="Lowest temperature inside the ride window; null outside a windowed payload",
+    )
+    window_rain_total_mm: float | None = Field(
+        None, description="Cumulative rainfall across the ride window in millimeters"
+    )
+    temperature_basis: str | None = Field(
+        None,
+        description="Where temp_max came from: full_day, ride_window or ride_window_unavailable",
+    )
     weather_code: int | None = Field(None, description="WMO weather code at the reference hour")
     condition: str | None = Field(None, description="Description of the reference WMO code")
     temp: float | None = Field(None, description="Mean temperature after ride-window filtering")
@@ -521,7 +552,12 @@ class ReferenceConditions(BaseModel):
 
 class SafetyAdvice(BaseModel):
     status: str = Field(
-        ..., description="Visual alert status indicator (e.g. [GO], [WATCH], [UNAVAILABLE])"
+        ...,
+        description=(
+            "Weather-threshold status, not a Go/No-Go verdict. Values: CLEAR, WATCH, CAUTION, "
+            "NOT RECOMMENDED, UNAVAILABLE. CLEAR means no fixed threshold was exceeded in the "
+            "analyzed forecast."
+        ),
     )
     message: str = Field(..., description="Human-readable safety assessment")
     wind_risk_score: float | None = Field(
@@ -571,8 +607,8 @@ class ClimbMetrics(BaseModel):
     avg_grade: float = Field(..., description="Average gradient percentage")
     category: str = Field(..., description="BikeScout heuristic climb category (HC/Cat 1-4)")
     category_system: str | None = Field(
-        "bikescout_heuristic",
-        description="Classification system used for category; not official UCI race categorization.",
+        "bikescout.race.climb.v1",
+        description="Versioned BikeScout climb heuristic; distinct from terrain FIETS and not official UCI categorization.",
     )
 
 
@@ -585,6 +621,12 @@ class PerformanceSim(BaseModel):
     target_wkg: float = Field(..., description="Required Power-to-Weight ratio (Watts/kg)")
     weather_adjusted_wkg: float = Field(
         ..., description="Required W/kg adjusted for wind and air density"
+    )
+    simulation_basis: str | None = Field(
+        None, description="Explicit label describing the coarse simulation model"
+    )
+    confidence: str | None = Field(
+        None, description="Confidence level for the coarse climb simulation"
     )
 
 
@@ -635,9 +677,15 @@ class EnvironmentalBriefing(BaseModel):
 class PlannerReport(BaseModel):
     """The final tactical verdict and timing recommendations."""
 
-    verdict: str = Field(..., description="Final decision: GO, WATCH, or NO-GO")
+    verdict: str = Field(..., description="Final decision: GO, CAUTION, or NO-GO")
     tactical_color: str = Field(..., description="Visual risk indicator (GREEN, YELLOW, RED)")
-    confidence_score: str = Field(..., description="AI confidence level in the prediction (0-100)")
+    confidence_score: str = Field(
+        ...,
+        description=(
+            "Heuristic suitability score of the best daylight window (0-100), not a "
+            "statistical confidence level; above 75 is GO, above 40 is CAUTION"
+        ),
+    )
     best_window: str = Field(..., description="The optimal time range for the activity")
     environmental_briefing: EnvironmentalBriefing = Field(
         ..., description="Summary of weather conditions"
@@ -654,6 +702,15 @@ class MissionConditions(BaseModel):
     )
     max_temp_detected: str = Field(
         ..., description="The peak temperature identified within the activity window."
+    )
+    day_temp_max: str | None = Field(
+        None, description="Full-day peak temperature, kept separate from the window maximum."
+    )
+    max_temp_basis: str | None = Field(
+        None, description="Basis of max_temp_detected: ride_window, day_fallback or unavailable."
+    )
+    weather_window: dict[str, Any] | None = Field(
+        None, description="Inclusive ride-window hours and the basis used to resolve them."
     )
     safety_advice: SafetyAdvice | None = Field(
         None,
@@ -887,6 +944,10 @@ class FullMissionBriefingResponse(BaseModel):
     )
     nutrition_error: str | None = Field(
         None, description="Reason why the nutrition plan was omitted."
+    )
+    warnings: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Structured orchestration warnings with reason codes and sources.",
     )
 
 

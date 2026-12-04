@@ -30,11 +30,26 @@ import requests
 from bikescout.schemas import BikeSetup, MissionConstraints, RiderProfile, RouteGeometry
 from bikescout.tools.altimetry import create_climb_profile_images, get_elevation_profile_image
 from bikescout.tools.maps import save_local_tactical_map
-from bikescout.tools.mud import get_mud_risk_analysis
+from bikescout.tools.mud import call_mud_analyzer_with_slope, get_mud_risk_analysis
 from bikescout.tools.nutrition import get_nutrition_plan
 from bikescout.tools.poi import get_poi_scout
-from bikescout.tools.surface import get_surface_analyzer
-from bikescout.tools.weather import apply_weather_windowing, get_weather_forecast
+from bikescout.tools.surface import (
+    dominant_surface_from_feature,
+    get_surface_analyzer,
+    mud_intelligence_from_analysis,
+)
+from bikescout.tools.terrain import analyze_terrain_profile
+from bikescout.tools.terrain_models import (
+    DIVERGENCE_NOTE,
+    SCOUT_DIFFICULTY_ID,
+    SCOUT_PERFORMANCE_ID,
+    TERRAIN_ALGORITHM_ID,
+)
+from bikescout.tools.weather import (
+    apply_weather_windowing,
+    get_weather_forecast,
+    ride_window_temperature,
+)
 
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"
 ORS_BASE_URL = "https://api.heigit.org/openrouteservice/v2/directions"
@@ -44,6 +59,9 @@ EARTH_METERS_PER_DEGREE = 111_320.0
 @dataclass(frozen=True)
 class TrailScoutConfig:
     routing_timeout_seconds: float = 15.0
+    weather_window_start_hour: int = 9
+    weather_window_end_hour: int = 19
+    weather_window_duration_aware: bool = True
 
 
 _DIFFICULTY_LABELS = (
@@ -70,6 +88,10 @@ _OFFROAD_SURFACE_TOKENS = (
 )
 _OFFROAD_PENALTY_M = 4000.0
 _OFFROAD_TARGET_SHARE = 0.6
+_DISTANCE_TOLERANCE_PENALTY_PER_M = 20.0
+_MIN_ROUND_TRIP_LENGTH_M = 3000.0
+_MAX_ROUND_TRIP_LENGTH_M = 60000.0
+_MIN_ROUND_TRIP_LENGTH_CHANGE_M = 250.0
 
 
 def calculate_detailed_difficulty(
@@ -271,6 +293,55 @@ class TrailScoutService:
         self.gpx_generator = gpx_generator or generate_tactical_gpx
         self.uuid_func = uuid_func or (lambda: uuid.uuid4().hex[:6])
 
+    @staticmethod
+    def _terrain_slopes(
+        feature: dict[str, Any], bike: BikeSetup
+    ) -> tuple[float | None, float | None]:
+        """Derive route slopes from the selected feature before downstream analysis."""
+        props = feature.get("properties") or {}
+        geometry = (feature.get("geometry") or {}).get("coordinates") or []
+        terrain = analyze_terrain_profile(
+            geometry,
+            bike_type=getattr(bike, "bike_type", ""),
+            extras=props.get("extras") or {},
+        )
+        return terrain.get("avg_gradient"), terrain.get("max_gradient")
+
+    def _resolve_weather_window(
+        self,
+        weather_report: dict[str, Any] | None,
+        estimated_hours: float,
+        explicit_start: int | None,
+        explicit_end: int | None,
+    ) -> tuple[int, int]:
+        """Resolve the configured or caller-supplied ride window."""
+        start = self.config.weather_window_start_hour
+        end = self.config.weather_window_end_hour
+        if explicit_start is not None or explicit_end is not None:
+            start = int(explicit_start if explicit_start is not None else start)
+            end = int(explicit_end if explicit_end is not None else end)
+        elif self.config.weather_window_duration_aware:
+            metadata = (weather_report or {}).get("metadata") or {}
+            label = str(metadata.get("target_time_local") or "")
+            try:
+                start = int(label.split(":")[0])
+            except (ValueError, IndexError):
+                pass
+            try:
+                span = max(1, min(24, math.ceil(float(estimated_hours))))
+            except (TypeError, ValueError):
+                span = 1
+            end = min(self.config.weather_window_end_hour, start + span - 1)
+
+        start = max(0, min(23, start))
+        end = max(start, min(23, end))
+        return start, end
+
+    @staticmethod
+    def _warning(code: str, message: str, source: str, severity: str = "warning") -> dict[str, str]:
+        """Build a structured, machine-readable orchestration warning."""
+        return {"code": code, "message": message, "source": source, "severity": severity}
+
     def get_complete_trail_scout(
         self,
         api_key,
@@ -291,6 +362,8 @@ class TrailScoutService:
         include_mud_analysis: bool = False,
         include_nutrition_plan: bool = False,
         sweat_rate_ml_per_hour: float | None = None,
+        weather_window_start: int | None = None,
+        weather_window_end: int | None = None,
     ) -> dict[str, Any]:
         routing_payload = self._routing_payload(
             latitude=latitude,
@@ -355,6 +428,7 @@ class TrailScoutService:
                 dest_longitude=dest_longitude,
             )
             response_payload["target_date"] = target_date
+            response_payload["warnings"] = []
 
             perf = calculate_performance_metrics(dist_km, ascent_m, rider, bike)
             estimated_hours = perf["estimated_hours"]
@@ -366,35 +440,72 @@ class TrailScoutService:
             if include_weather:
                 try:
                     weather_report = self.weather_getter(latitude, longitude, target_date)
-                    if weather_report.get("status") == "Success":
-                        ref = weather_report.get("reference_conditions", {})
+                    if (
+                        isinstance(weather_report, dict)
+                        and weather_report.get("status") == "Success"
+                    ):
+                        ref = weather_report.get("reference_conditions") or {}
                         temp_candidate = ref.get(
                             "temp_actual", ref.get("temp", ref.get("temp_max"))
                         )
-                        try:
-                            ambient_temp_c = float(temp_candidate)
-                        except (TypeError, ValueError):
-                            ambient_temp_c = None
+                        if temp_candidate is not None:
+                            try:
+                                ambient_temp_c = float(temp_candidate)
+                            except (TypeError, ValueError):
+                                ambient_temp_c = None
                     else:
                         weather_report = None
+                        response_payload["warnings"].append(
+                            self._warning(
+                                "weather_unavailable",
+                                "Weather provider did not return a usable forecast; no weather values were fabricated.",
+                                "weather",
+                            )
+                        )
                 except Exception as e:
                     response_payload["conditions"]["weather_error"] = f"Technical bypass: {e!s}"
+                    response_payload["warnings"].append(
+                        self._warning(
+                            "weather_fetch_failed",
+                            f"Weather analysis skipped after a provider error: {e!s}",
+                            "weather",
+                            "error",
+                        )
+                    )
                     weather_report = None
 
             mud_analysis: dict[str, Any] | None = None
+            mud_surface_used: str | None = None
+            mud_basis = "unavailable"
+            early_slopes: tuple[float | None, float | None] = (None, None)
             if include_mud_analysis:
-                try:
-                    # Precompute once; reuse in surface analyzer and response.
-                    pre_mud = self.mud_analyzer(
-                        latitude,
-                        longitude,
-                        dominant_surface,
-                        target_date,
-                    )
-                    if isinstance(pre_mud, dict) and pre_mud.get("status") == "Success":
-                        mud_analysis = pre_mud
-                except Exception:
-                    mud_analysis = None
+                route_surface = dominant_surface_from_feature(feature)
+                if route_surface != "Unknown":
+                    mud_surface_used = route_surface
+                    try:
+                        # Derive surface and slopes before mud analysis so TAEL is
+                        # never scored against "Unknown".
+                        early_slopes = self._terrain_slopes(feature, bike)
+                        pre_mud = call_mud_analyzer_with_slope(
+                            self.mud_analyzer,
+                            latitude,
+                            longitude,
+                            route_surface,
+                            target_date,
+                            avg_slope_pct=early_slopes[0],
+                            max_gradient_pct=early_slopes[1],
+                        )
+                        if isinstance(pre_mud, dict) and pre_mud.get("status") == "Success":
+                            mud_analysis = pre_mud
+                            mud_basis = "route_surface_extras"
+                    except Exception as e:
+                        response_payload["warnings"].append(
+                            self._warning(
+                                "mud_preanalysis_failed",
+                                f"Mud pre-analysis was skipped after an error: {e!s}",
+                                "mud",
+                            )
+                        )
 
             surface_report: dict[str, Any]
             try:
@@ -439,6 +550,14 @@ class TrailScoutService:
                         )
             except Exception as e:
                 surface_report = {"status": "Error", "message": f"Surface Analysis failed: {e!s}"}
+                response_payload["warnings"].append(
+                    self._warning(
+                        "surface_analysis_failed",
+                        f"Surface analysis was unavailable: {e!s}",
+                        "surface",
+                        "error",
+                    )
+                )
 
             if surface_report.get("status") == "Success":
                 offroad_share = self._offroad_share_from_route(data)
@@ -447,6 +566,14 @@ class TrailScoutService:
                 if not isinstance(metadata, dict):
                     metadata = {}
                     surface_report["metadata"] = metadata
+                metadata.update(
+                    {
+                        "terrain_algorithm_id": TERRAIN_ALGORITHM_ID,
+                        "difficulty_model_id": SCOUT_DIFFICULTY_ID,
+                        "performance_model_id": SCOUT_PERFORMANCE_ID,
+                        "model_divergence_note": DIVERGENCE_NOTE,
+                    }
+                )
                 metadata["offroad_share_percent"] = offroad_percent
                 if self._prefers_offroad(mission, bike):
                     target_met = offroad_share >= _OFFROAD_TARGET_SHARE
@@ -469,6 +596,47 @@ class TrailScoutService:
 
                 dominant_surface = self._dominant_surface_from_breakdown(breakdown)
 
+                # When the route extras omitted a surface, retry TAEL with the
+                # dominant surface from the breakdown so both payload locations
+                # describe the same analyzed surface.
+                if (
+                    include_mud_analysis
+                    and not (
+                        isinstance(mud_analysis, dict) and mud_analysis.get("status") == "Success"
+                    )
+                    and dominant_surface != "Unknown"
+                ):
+                    try:
+                        retry_mud = call_mud_analyzer_with_slope(
+                            self.mud_analyzer,
+                            latitude,
+                            longitude,
+                            dominant_surface,
+                            target_date,
+                            avg_slope_pct=terrain.get("avg_gradient", early_slopes[0]),
+                            max_gradient_pct=terrain.get("max_gradient", early_slopes[1]),
+                        )
+                        if isinstance(retry_mud, dict) and retry_mud.get("status") == "Success":
+                            mud_analysis = retry_mud
+                            mud_surface_used = dominant_surface
+                            mud_basis = "surface_breakdown_fallback"
+                    except Exception as e:
+                        response_payload["warnings"].append(
+                            self._warning(
+                                "mud_reanalysis_failed",
+                                f"Mud re-analysis with the analyzed surface failed: {e!s}",
+                                "mud",
+                            )
+                        )
+
+                if isinstance(mud_analysis, dict) and mud_analysis.get("status") == "Success":
+                    metadata["mud_analysis"] = mud_analysis
+                    metadata["mud_surface_type"] = mud_surface_used or dominant_surface
+                    metadata["mud_basis"] = mud_basis
+                    briefing = surface_report.get("tactical_briefing")
+                    if isinstance(briefing, dict):
+                        briefing["mud_intelligence"] = mud_intelligence_from_analysis(mud_analysis)
+
                 response_payload["info"]["distance_km"] = dist_km
                 response_payload["info"]["ascent_m"] = ascent_m
                 response_payload["info"]["difficulty"] = calculate_detailed_difficulty(
@@ -488,64 +656,101 @@ class TrailScoutService:
                     "data_confidence", terrain.get("data_confidence")
                 )
 
+            if dest_latitude is None and dest_longitude is None:
+                lower_km, upper_km, flex_percent = self._distance_tolerance_bounds(mission)
+                reported_km = float(dist_km)
+                if reported_km < lower_km or reported_km > upper_km:
+                    target_km = float(getattr(mission, "total_length_km", 0) or 0)
+                    response_payload["warnings"].append(
+                        self._warning(
+                            "distance_tolerance_exceeded",
+                            f"Routing reported {reported_km:.2f} km for a "
+                            f"{target_km:g} km target; allowed range "
+                            f"{lower_km:.1f}–{upper_km:.1f} km (±{flex_percent}%). "
+                            "Alternative seeds and a length calibration were tried; "
+                            "none matched the requested tolerance.",
+                            "routing",
+                        )
+                    )
+
+            nutrition_max_temp: float | None = None
+            nutrition_temp_basis = "unavailable"
             if include_weather and weather_report is not None:
                 try:
-                    weather_report = self.weather_windowing(weather_report, start=9, end=19)
+                    window_start, window_end = self._resolve_weather_window(
+                        weather_report, estimated_hours, weather_window_start, weather_window_end
+                    )
+                    weather_report = self.weather_windowing(
+                        weather_report, start=window_start, end=window_end
+                    )
                     weather_list = self._weather_snapshot_list(weather_report)
-                    max_temp = weather_report.get("reference_conditions", {}).get("temp_max", "N/A")
-                    response_payload["conditions"]["max_temp_detected"] = f"{max_temp}"
+                    ref = weather_report.get("reference_conditions") or {}
+                    window_temp, temp_basis = ride_window_temperature(
+                        weather_report,
+                        estimated_hours,
+                        start_hour=window_start,
+                        end_hour=window_end,
+                    )
+                    day_temp = ref.get("day_temp_max", ref.get("temp_max"))
+                    nutrition_max_temp = float(window_temp) if temp_basis == "ride_window" else None
+                    nutrition_temp_basis = temp_basis
+
+                    max_temp = (
+                        f"{float(window_temp):.1f}°C" if nutrition_max_temp is not None else "N/A"
+                    )
+                    response_payload["conditions"]["max_temp_detected"] = max_temp
+                    response_payload["conditions"]["day_temp_max"] = (
+                        f"{float(day_temp):.1f}°C" if isinstance(day_temp, (int, float)) else None
+                    )
+                    response_payload["conditions"]["max_temp_basis"] = (
+                        temp_basis if nutrition_max_temp is not None else "unavailable"
+                    )
+                    response_payload["conditions"]["weather_window"] = {
+                        "start": window_start,
+                        "end": window_end,
+                        "basis": "duration_aware" if weather_window_start is None else "explicit",
+                    }
                     response_payload["conditions"]["weather"] = (
                         weather_list if weather_list else None
                     )
 
-                    safety_advice = weather_report.get("safety_advice", None)
+                    safety_advice = weather_report.get("safety_advice")
                     if safety_advice:
                         response_payload["conditions"]["safety_advice"] = safety_advice
                 except Exception as e:
                     response_payload["conditions"]["weather_error"] = f"Technical bypass: {e!s}"
+                    response_payload["warnings"].append(
+                        self._warning(
+                            "weather_windowing_failed",
+                            f"Weather windowing was skipped after an error: {e!s}",
+                            "weather",
+                            "error",
+                        )
+                    )
             elif include_weather and "weather_error" not in response_payload["conditions"]:
                 response_payload["conditions"]["weather_status"] = "Unavailable"
 
             if include_mud_analysis:
-                avg_slope_pct = terrain.get("avg_gradient")
-                max_slope_pct = terrain.get("max_gradient")
                 mud_for_response = mud_analysis
-                needs_slope_rerun = mud_for_response is None or (
-                    (avg_slope_pct is not None or max_slope_pct is not None)
-                    and not (
-                        (mud_for_response.get("metadata") or {}).get("avg_slope_pct") is not None
-                        or (mud_for_response.get("metadata") or {}).get("max_slope_pct") is not None
-                    )
-                )
-                if needs_slope_rerun:
-                    mud_for_response = self.mud_analyzer(
-                        latitude,
-                        longitude,
-                        dominant_surface,
-                        target_date,
-                        avg_slope_pct=avg_slope_pct,
-                        max_gradient_pct=max_slope_pct,
-                    )
                 if (
                     isinstance(mud_for_response, dict)
                     and mud_for_response.get("status") == "Success"
                 ):
                     response_payload["conditions"]["mud_risk"] = mud_for_response
+                else:
+                    response_payload["warnings"].append(
+                        self._warning(
+                            "mud_analysis_unavailable",
+                            "Mud conditions could not be scored; no dry fallback was invented.",
+                            "mud",
+                        )
+                    )
 
             if include_nutrition_plan:
-                nutrition_temp: Any = max_temp
-                nutrition_temp_reliable = isinstance(max_temp, (int, float))
-                if weather_report and isinstance(weather_report, dict):
-                    ref = weather_report.get("reference_conditions", {})
-                    candidate = ref.get("temp_max", ref.get("temp_actual", max_temp))
-                    if isinstance(candidate, (int, float)):
-                        nutrition_temp = float(candidate)
-                        nutrition_temp_reliable = True
-                    else:
-                        nutrition_temp_reliable = False
-                if not isinstance(nutrition_temp, (int, float)):
+                nutrition_temp: float | None = nutrition_max_temp
+                nutrition_temp_reliable = nutrition_temp is not None
+                if nutrition_temp is None:
                     nutrition_temp = 20.0
-                    nutrition_temp_reliable = False
 
                 nutrition_plan = self.nutrition_getter(
                     estimated_hours,
@@ -557,13 +762,14 @@ class TrailScoutService:
                     sweat_rate_ml_per_hour,
                 )
                 if nutrition_plan.get("status") == "Success":
-                    if not nutrition_temp_reliable:
-                        briefing = nutrition_plan.get("mission_nutrition_briefing")
-                        if isinstance(briefing, dict):
-                            inputs_used = briefing.get("inputs_used")
-                            if not isinstance(inputs_used, dict):
-                                inputs_used = {}
-                                briefing["inputs_used"] = inputs_used
+                    briefing = nutrition_plan.get("mission_nutrition_briefing")
+                    if isinstance(briefing, dict):
+                        inputs_used = briefing.get("inputs_used")
+                        if not isinstance(inputs_used, dict):
+                            inputs_used = {}
+                            briefing["inputs_used"] = inputs_used
+                        inputs_used["temperature_basis"] = nutrition_temp_basis
+                        if not nutrition_temp_reliable:
                             inputs_used["temperature_assumed_c"] = 20.0
                             inputs_used["temperature_reliable"] = False
                             inputs_used["temperature_basis"] = (
@@ -618,8 +824,15 @@ class TrailScoutService:
                     if poi_res.get("status") == "Success":
                         self._ensure_logistics(response_payload)
                         response_payload["logistics"]["nearby_amenities"] = amenities
-                except Exception:
+                except Exception as e:
                     amenities = []
+                    response_payload["warnings"].append(
+                        self._warning(
+                            "poi_scout_failed",
+                            f"Nearby amenities were omitted after a provider error: {e!s}",
+                            "poi",
+                        )
+                    )
 
             filename_part = self.uuid_func()
 
@@ -643,6 +856,14 @@ class TrailScoutService:
                         response_payload["mcp_resource_uri_gpx"] = gpx_report["mcp_resource_uri"]
                 except Exception as e:
                     response_payload["gpx_error"] = f"GPX failed: {e!s}"
+                    response_payload["warnings"].append(
+                        self._warning(
+                            "gpx_export_failed",
+                            f"GPX export was unavailable: {e!s}",
+                            "gpx",
+                            "error",
+                        )
+                    )
 
             if include_altimetry:
                 try:
@@ -675,8 +896,23 @@ class TrailScoutService:
                         response_payload["elevation_error"] = str(
                             altimetry_report.get("message") or "Altimetry failed."
                         )
+                        response_payload["warnings"].append(
+                            self._warning(
+                                "altimetry_unavailable",
+                                response_payload["elevation_error"],
+                                "altimetry",
+                            )
+                        )
                 except Exception as e:
                     response_payload["elevation_error"] = f"Altimetry failed: {e!s}"
+                    response_payload["warnings"].append(
+                        self._warning(
+                            "altimetry_failed",
+                            f"Elevation profile was unavailable: {e!s}",
+                            "altimetry",
+                            "error",
+                        )
+                    )
 
             return response_payload
 
@@ -687,6 +923,14 @@ class TrailScoutService:
                 "status": "Error",
                 "error_message": f"Master Orchestrator failed: {e!s}",
                 "error_traceback": traceback.format_exc(),
+                "warnings": [
+                    self._warning(
+                        "mission_orchestration_failed",
+                        str(e),
+                        "scouting",
+                        "error",
+                    )
+                ],
             }
 
     @staticmethod
@@ -864,10 +1108,57 @@ class TrailScoutService:
             anchor_distance_m = TrailScoutService._distance_to_anchor_m(route_data, anchor)
 
         score = (distance_error_km * distance_weight * 1000.0) + (anchor_distance_m * anchor_weight)
+
+        lower_km, upper_km, _ = TrailScoutService._distance_tolerance_bounds(mission)
+        outside_km = max(0.0, lower_km - actual_km, actual_km - upper_km)
+        score += outside_km * _DISTANCE_TOLERANCE_PENALTY_PER_M
+
         if TrailScoutService._prefers_offroad(mission, bike):
             offroad_share = TrailScoutService._offroad_share_from_route(route_data)
             score += (1.0 - offroad_share) * _OFFROAD_PENALTY_M
         return score
+
+    @staticmethod
+    def _distance_tolerance_bounds(mission) -> tuple[float, float, int]:
+        """Return the allowed distance range for a round trip, in kilometers."""
+        target_km = float(getattr(mission, "total_length_km", 0) or 0)
+        flex_percent = max(0, min(30, int(getattr(mission, "distance_flex_percent", 10))))
+        delta_km = target_km * flex_percent / 100.0
+        return max(0.0, target_km - delta_km), target_km + delta_km, flex_percent
+
+    @staticmethod
+    def _route_within_distance_tolerance(route_data, mission) -> bool:
+        """Check a returned route against the documented distance tolerance."""
+        lower_km, upper_km, _ = TrailScoutService._distance_tolerance_bounds(mission)
+        actual_km = TrailScoutService._extract_route_distance_km(route_data)
+        return lower_km <= actual_km <= upper_km
+
+    @staticmethod
+    def _calibrated_round_trip_length_m(payload: dict, mission, route_data) -> float | None:
+        """Scale the requested round-trip length toward the observed distance.
+
+        ORS ``round_trip.length`` is approximate. When the best candidate is far
+        from the target, the observed ratio gives a better request for a retry.
+        Returns ``None`` when no useful calibration is possible.
+        """
+        round_trip_options = (payload.get("options") or {}).get("round_trip") or {}
+        try:
+            length_m = float(round_trip_options.get("length") or 0)
+        except (TypeError, ValueError):
+            length_m = 0.0
+        actual_km = TrailScoutService._extract_route_distance_km(route_data)
+        target_km = float(getattr(mission, "total_length_km", 0) or 0)
+        if length_m <= 0 or actual_km <= 0 or target_km <= 0:
+            return None
+
+        calibrated_m = length_m * target_km / actual_km
+        calibrated_m = max(
+            _MIN_ROUND_TRIP_LENGTH_M,
+            min(_MAX_ROUND_TRIP_LENGTH_M, calibrated_m),
+        )
+        if abs(calibrated_m - length_m) < _MIN_ROUND_TRIP_LENGTH_CHANGE_M:
+            return None
+        return calibrated_m
 
     @staticmethod
     def _normalize_profile(profile: Any, bike: BikeSetup | None = None) -> str:
@@ -919,7 +1210,61 @@ class TrailScoutService:
         base_seed = int(getattr(mission, "seed", 42) or 42)
 
         if not anchor:
-            return self._request_route_candidate(api_key, mission, payload, bike=bike)
+            first_data = self._request_route_candidate(api_key, mission, payload, bike=bike)
+            if "round_trip" not in (payload.get("options") or {}):
+                return first_data
+            if self._route_within_distance_tolerance(first_data, mission):
+                return first_data
+
+            best_data = first_data
+            best_score = self._route_candidate_score(first_data, mission, None, bike)
+            for seed_offset in (17, 43):
+                candidate = dict(payload)
+                candidate_options = dict(candidate.get("options", {}))
+                round_trip = dict(candidate_options.get("round_trip", {}))
+                round_trip["seed"] = base_seed + seed_offset
+                candidate_options["round_trip"] = round_trip
+                candidate["options"] = candidate_options
+                try:
+                    route_data = self._request_route_candidate(
+                        api_key, mission, candidate, bike=bike
+                    )
+                    score = self._route_candidate_score(route_data, mission, None, bike)
+                except Exception:
+                    continue
+                if score < best_score:
+                    best_score = score
+                    best_data = route_data
+
+            if self._route_within_distance_tolerance(best_data, mission):
+                return best_data
+
+            # ORS round_trip distances are approximate and vary widely with
+            # seed, so scale the requested length once and retry the seeds.
+            calibrated_m = self._calibrated_round_trip_length_m(payload, mission, best_data)
+            if calibrated_m is None:
+                return best_data
+
+            for seed_offset in (0, 17, 43):
+                candidate = dict(payload)
+                candidate_options = dict(candidate.get("options", {}))
+                round_trip = dict(candidate_options.get("round_trip", {}))
+                round_trip["seed"] = base_seed + seed_offset
+                round_trip["length"] = round(calibrated_m)
+                candidate_options["round_trip"] = round_trip
+                candidate["options"] = candidate_options
+                try:
+                    route_data = self._request_route_candidate(
+                        api_key, mission, candidate, bike=bike
+                    )
+                    score = self._route_candidate_score(route_data, mission, None, bike)
+                except Exception:
+                    continue
+                if score < best_score:
+                    best_score = score
+                    best_data = route_data
+
+            return best_data
 
         candidate_payloads = []
         for seed_offset in (0, 17, 43):
@@ -953,11 +1298,13 @@ class TrailScoutService:
 
     @staticmethod
     def _routing_payload(latitude, longitude, mission, dest_latitude, dest_longitude):
+        avoid_options = {"avoid_features": ["ferries"]}
         if dest_latitude is not None and dest_longitude is not None:
             return {
                 "coordinates": [[longitude, latitude], [dest_longitude, dest_latitude]],
                 "elevation": "true",
                 "extra_info": ["surface", "steepness"],
+                "options": dict(avoid_options),
             }
 
         effective_length_m = TrailScoutService._effective_round_trip_length_m(mission)
@@ -975,6 +1322,7 @@ class TrailScoutService:
             "coordinates": [[longitude, latitude]],
             "options": {
                 "round_trip": round_trip_options,
+                **avoid_options,
             },
             "elevation": "true",
             "extra_info": ["surface", "steepness"],
@@ -1129,6 +1477,8 @@ def get_complete_trail_scout(
     include_mud_analysis: bool = False,
     include_nutrition_plan: bool = False,
     sweat_rate_ml_per_hour: float | None = None,
+    weather_window_start: int | None = None,
+    weather_window_end: int | None = None,
 ) -> dict[str, Any]:
     return service.get_complete_trail_scout(
         api_key=api_key,
@@ -1149,4 +1499,6 @@ def get_complete_trail_scout(
         include_mud_analysis=include_mud_analysis,
         include_nutrition_plan=include_nutrition_plan,
         sweat_rate_ml_per_hour=sweat_rate_ml_per_hour,
+        weather_window_start=weather_window_start,
+        weather_window_end=weather_window_end,
     )

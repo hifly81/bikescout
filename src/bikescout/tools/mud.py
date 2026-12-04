@@ -62,6 +62,45 @@ MUD_SURFACE_ALIASES = {
 }
 
 
+def call_mud_analyzer_with_slope(
+    analyzer: Callable[..., dict[str, Any]],
+    lat: float,
+    lon: float,
+    surface_type: str,
+    target_date: str | None,
+    *,
+    avg_slope_pct: float | None = None,
+    max_gradient_pct: float | None = None,
+) -> dict[str, Any]:
+    """Call a mud analyzer with terrain slope, tolerating legacy four-arg stubs.
+
+    Args:
+        analyzer: Mud analysis callable (real service or injected test double).
+        lat: Latitude of the mission start.
+        lon: Longitude of the mission start.
+        surface_type: Dominant surface derived from the selected route.
+        target_date: ISO analysis date.
+        avg_slope_pct: Average route gradient in percent, when known.
+        max_gradient_pct: Steepest route gradient in percent, when known.
+
+    Returns:
+        The mud analysis payload.
+    """
+    try:
+        return analyzer(
+            lat,
+            lon,
+            surface_type,
+            target_date,
+            avg_slope_pct=avg_slope_pct,
+            max_gradient_pct=max_gradient_pct,
+        )
+    except TypeError as exc:
+        if "unexpected keyword argument" not in str(exc):
+            raise
+        return analyzer(lat, lon, surface_type, target_date)
+
+
 def get_solar_altitude(lat: float, lon: float, current_dt: datetime) -> float:
     try:
         observer = Observer(latitude=lat, longitude=lon)

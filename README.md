@@ -3,7 +3,7 @@
 ### Open-source AI cycling route planner for MTB, gravel, road and e-bike riders
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-red.svg)](https://www.gnu.org/licenses/agpl-3.0)
-[![Version](https://img.shields.io/badge/Version-1.8.0-green.svg)](https://github.com/hifly81/bikescout/releases)
+[![Version](https://img.shields.io/badge/Version-1.9.0-green.svg)](https://github.com/hifly81/bikescout/releases)
 ![Python](https://img.shields.io/badge/python-3.10-blue.svg)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=flat-square)](http://makeapullrequest.com)
 
@@ -81,6 +81,9 @@ You can ask **BikeScout** complex, multi-step requests. It combines real-time da
 ### 🏁 Post-Ride Analysis & Terrain Truth
 * *"Analyze my ride from 2026-04-12. Compare my average speed with the Mud Risk at that time and tell me if the terrain conditions were the reason for my slow pace."*
 
+### Ride Log
+Successful guided and chat missions are stored locally in `~/.bikescout/ride_log.sqlite`. Open the **Ride Log** tab to reopen a saved route, rate how well it matched, and record post-ride feedback. Chat Planner feedback is linked to the original Langfuse trace when tracing is enabled; feedback otherwise stays local.
+
 ---
 
 ## How BikeScout compares
@@ -114,7 +117,6 @@ Contributions are what make the open-source community such an amazing place to l
    - Push the branch (`git push -u origin feature/AmazingFeature`) and open a Pull Request describing the change and the checks you ran.
    - Discuss changes to public MCP tool signatures, tool names or Streamlit session keys in an issue before opening the PR.
 
-Development setup: `uv sync --extra test --extra dev`. Set `ORS_API_KEY` in a local, untracked `.env` — never in committed client configs.
 
 ### Coding Standards
 - Please follow [PEP 8](https://peps.python.org/pep-0008/) for Python code.

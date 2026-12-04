@@ -10,7 +10,7 @@
     <link rel="canonical" href="https://hifly81.github.io/bikescout/encyclopedia/asi_enc.html">
     <link rel="icon" type="image/svg+xml" href="../images/favicon.svg">
     <meta property="og:title" content="BikeScout | Tactical Cycling Intelligence">
-    <meta property="og:description" content="Stop guessing. Analyze soil drainage, technical grade and elevation with the first AI-powered cycling scout.">
+    <meta property="og:description" content="Stop guessing. Review route conditions, technical grade hints, elevation and ride windows before you ride.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://hifly81.github.io/bikescout/encyclopedia/asi_enc.html">
     <meta property="og:image" content="https://hifly81.github.io/bikescout/images/preview.png">
@@ -30,13 +30,13 @@
   "@type": "SoftwareApplication",
   "name": "BikeScout",
   "alternateName": "BikeScout Tactical Intelligence",
-  "description": "Advanced AI for tactical cycling intelligence. Features predictive mud logic, S-Scale terrain grading, and real-time OSM data analysis for AI-powered route planning.",
+  "description": "Open-source cycling route planner with heuristic mud analysis, technical grade hints, weather ride windows and GPX export for MTB, gravel, road and e-bike riders.",
   "applicationCategory": "MapApplication, HealthApplication",
   "operatingSystem": "Independent",
   "downloadUrl": "https://github.com/hifly81/bikescout",
   "license": "https://www.gnu.org/licenses/agpl-3.0-standalone.html",
-  "softwareVersion": "1.8.0",
-  "keywords": "AI, cycling intelligence, predictive mud logic, S-Scale MTB, OpenStreetMap AI, tactical cycling",
+  "softwareVersion": "1.9.0",
+  "keywords": "AI, cycling intelligence, heuristic mud analysis, technical grade hints, OpenStreetMap, tactical cycling",
   "author": {
     "@type": "Person",
     "name": "hifly81",
@@ -49,14 +49,14 @@
     "availability": "https://schema.org/InStock"
   },
   "featureList": [
-    "Predictive Mud Logic: AI analysis of soil and weather to predict trail conditions.",
-    "S-Scale Grading: Technical terrain classification from S0 to S5.",
-    "MCP Integration: Model Context Protocol for Claude, ChatGPT, and Cursor.",
-    "Tactical POI Discovery: Real-time identification of strategic water points and shelters.",
-    "Dynamic GPX Generation: Tailored routing based on technical skill and bike type."
+    "Mud Heuristic: 72-hour weather history with route-surface and slope proxies, reported in millimetres with low confidence.",
+    "Technical Grade Hints: OSM tags when present, otherwise confidence-scored surface and gradient inference.",
+    "MCP Integration: Typed Model Context Protocol tools for MCP-compatible clients.",
+    "Tactical POI Discovery: Route-area search for water points, shelters and other logistics.",
+    "Dynamic GPX Generation: Routed tracks exported with a tactical briefing."
   ],
   "screenshot": "https://hifly81.github.io/bikescout/images/preview.png",
-  "softwareRequirements": "Python 3.10+, MCP Client (Claude Desktop, etc.)"
+  "softwareRequirements": "Python 3.10+; ORS_API_KEY for routing and geocoding; local GGUF model for the GUI chat planner"
 }
 </script>
 
@@ -111,24 +111,24 @@
     </header>
 
     <div class="article-content">
-        <p><strong>Actionable Setup Intelligence (ASI)</strong> is the BikeScout framework that bridges the gap between raw environmental data and mechanical execution. It eliminates "pressure guesswork" by calculating the optimal tire pressure (PSI/Bar) based on a multi-factor logic of rider weight, surface type, and moisture levels.</p>
+        <p><strong>Actionable Setup Intelligence (ASI)</strong> is the BikeScout framework that bridges route context and mechanical execution. It reduces guesswork with a deterministic pressure heuristic based on system mass, tire volume, rim width, casing, tube setup and a normalized mud index. Pressures are uncalibrated estimates with <code>model_confidence: low</code>, not measured optima.</p>
 
-        <p>In tactical cycling, the interface between the tire and the ground is the most critical variable for mission success. ASI ensures this interface is optimized for either <strong>Efficiency</strong>, <strong>Compliance</strong>, or <strong>Flotation</strong>.</p>
+        <p>The tire–ground interface shapes grip and impact risk. ASI selects a strategy label — <strong>Efficiency</strong>, <strong>Compliance</strong>, <strong>Mud Flotation</strong> or <strong>Pinch-Flat Protection</strong> — from deterministic thresholds.</p>
 
         <h2>The Baseline: Volume and Load Distribution</h2>
         <p>ASI now starts from total system mass (rider + bike) and scales a discipline reference pressure non-linearly. Tire air volume is approximated from the square of the tire width, then adjusted for rim internal width, casing stiffness and tubeless/tube setup. Road and gravel split the load 45/55 front-to-rear; MTB, e-MTB and enduro use 40/60 to account for steep descents and rear-wheel bias.</p>
 
         <div class="formula-card">
             Support_PSI = Base_PSI × (System_Mass / Reference_Mass)^1.25 × (Reference_Width / Tire_Width)^2 <br>
-            × (Reference_Rim_IU / Rim_IU)^0.5 × Casing_Factor × Tube_Factor <br>
+            × (Reference_BSD / Wheel_BSD) × (Reference_Rim_IU / Rim_IU)^0.5 × Casing_Factor × Tube_Factor <br>
             Front_PSI = Support_PSI × Grip_Factor × (Front_Share / 0.5)^0.6 <br>
             Rear_PSI = Support_PSI × Grip_Factor × (Rear_Share / 0.5)^0.6
         </div>
 
-        <p>Tubeless setups keep the nominal pressure; inner tubes add roughly 18%. Stiffer casings (Trail, Enduro, DH) need progressively less pressure for the same support. A rim width outside the recommended range for the tire is flagged as a <strong>Rim-Width Mismatch</strong> warning.</p>
+        <p>Tubeless setups keep the nominal pressure; inner tubes multiply it by 1.18. Casing factors are 1.00 (XC), 0.95 (Trail), 0.88 (Enduro) and 0.83 (DH). Results are rounded to 0.5 PSI and clamped to conservative discipline bounds (for example 12–55 PSI for MTB and 40–120 PSI for road); a rim width outside the recommended range raises a <strong>Rim-Width Mismatch</strong> warning.</p>
 
         <h2>The Tactical Strategy Logic</h2>
-        <p>ASI doesn't just calculate numbers; it selects a <strong>Strategy</strong>. Depending on the data ingested from the <em>TAEL® Model</em>, <em>Surface Analyzer</em> and terrain engine, it applies an objective function balancing grip against rim-impact risk:</p>
+        <p>ASI also selects a <strong>Strategy</strong> from deterministic thresholds. It uses the mud index derived from TAEL moisture, surface labels and technical hints; there is no hidden optimisation objective:</p>
 
         <ul>
             <li><strong>Mud Flotation:</strong> Triggered when the normalized Mud Index > 0.6. Pressure drops up to 15% to enlarge the contact patch.</li>
@@ -138,10 +138,10 @@
         </ul>
 
         <h2>Cross-System Integration</h2>
-        <p>ASI is not an isolated tool. It is the final output of the BikeScout intelligence chain. It combines TAEL® soil saturation, surface breakdown and technical grade to produce equipment advice (inserts, sealant check, high-volume casing) and tread choice (Mud Spikes vs Semi-Slick). It also warns when current equipment (e.g., road tires on a 40% mud route, or a 2.5" tire on a 19mm rim) is a safety risk.</p>
+        <p>ASI is not an isolated tool. It combines TAEL mud moisture, surface breakdown and technical grade hints to produce equipment advice (inserts, sealant check, high-volume casing) and a tread suggestion. It also raises compatibility warnings when current equipment is a poor match (for example, road tires on a muddy route or a 2.5" tire on a 19 mm rim). These are advisories, not a safety certification.</p>
 
         <h2>Mechanical Briefing Output</h2>
-        <p>The result is a structured recommendation with machine-readable <code>psi_front</code>, <code>psi_rear</code>, advice and warnings, plus a standardized <em>Tactical Display String</em>: <br>
+        <p>The result is a structured recommendation with machine-readable <code>psi_front</code>, <code>psi_rear</code>, <code>bar_front</code>, <code>bar_rear</code>, <code>strategy</code>, <code>confidence</code>, <code>model_basis</code>, <code>pressure_bounds_psi</code>, advice and warnings, plus a standardized <em>Tactical Display String</em>: <br>
             <code class="mono text-neon-text bg-slate-900 px-2 py-1 rounded text-sm">29" wheels | 58mm | F: 19.9 PSI | R: 25.4 PSI (1.37/1.75 Bar) [Standard Setup]</code>.</p>
 
         <div class="mt-16 flex flex-wrap gap-4">
@@ -159,8 +159,8 @@
     </div>
     
     <div class="mb-4">
-        Licensed under <a href="https://github.com/hifly81/bikescout/blob/main/LICENSE" class="text-slate-400 hover:text-white transition-colors">AGPL-3.0</a> // 
-        Data by <span class="text-slate-500">OSM - ORS - Open-Meteo</span>
+        Licensed under <a href="https://github.com/hifly81/bikescout/blob/main/LICENSE" class="text-slate-400 hover:text-white transition-colors">AGPL-3.0-only</a> //
+        Data by <span class="text-slate-500">OSM - ORS/HeiGIT - Nominatim - Open-Meteo</span>
     </div>
 
     <div class="max-w-2xl mx-auto opacity-50">

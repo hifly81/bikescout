@@ -240,7 +240,14 @@ def test_request_body_avoid_unpaved(service, mission):
 
     assert body["coordinates"] == [[10.0, 45.0]]
     assert body["extra_info"] == ["surface"]
-    assert body["options"]["avoid_features"] == ["unpaved"]
+    assert body["options"]["avoid_features"] == ["ferries", "unpaved"]
+
+
+def test_request_body_always_avoids_ferries(service, mission):
+    mission.surface_preference = None
+    body = service._request_body(45.0, 10.0, mission, 10000, 8, ["surface"])
+
+    assert body["options"]["avoid_features"] == ["ferries"]
 
 
 def test_request_body_prefer_paved(service, mission):
@@ -248,7 +255,7 @@ def test_request_body_prefer_paved(service, mission):
     body = service._request_body(45.0, 10.0, mission, 10000, 8, ["surface"])
 
     assert body["options"]["avoid_polygons"] == {}
-    assert body["options"]["avoid_features"] == ["unpaved"]
+    assert body["options"]["avoid_features"] == ["ferries", "unpaved"]
 
 
 def test_geometry_distance_m(service):

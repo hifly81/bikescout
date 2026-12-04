@@ -3,14 +3,14 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>S-Scale Trail Difficulty Explained | MTB Technical Trail Grading Guide</title>
-    <meta name="description" content="Understand the S-Scale for mountain biking with BikeScout’s guide to technical trail grading, obstacle severity, rideability, terrain difficulty, and MTB route analysis.">
+    <title>Technical Grade Hints | MTB Difficulty and Confidence</title>
+    <meta name="description" content="Learn how BikeScout uses OSM mtb_scale tags when present, otherwise confidence-scored surface and gradient hints, to report technical difficulty.">
     <meta name="keywords" content="AI, Model Context Protocol, MTB Intelligence, Gravel Scouting, Cycling Geodata, Mud Prediction, Trail Analysis">
     <meta name="robots" content="index, follow">
     <link rel="canonical" href="https://hifly81.github.io/bikescout/encyclopedia/s_scale_enc.html">
     <link rel="icon" type="image/svg+xml" href="../images/favicon.svg">
     <meta property="og:title" content="BikeScout | Tactical Cycling Intelligence">
-    <meta property="og:description" content="Stop guessing. Analyze soil drainage, technical grade and elevation with the first AI-powered cycling scout.">
+    <meta property="og:description" content="Stop guessing. Review route conditions, technical grade hints, elevation and ride windows before you ride.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://hifly81.github.io/bikescout/encyclopedia/s_scale_enc.html">
     <meta property="og:image" content="https://hifly81.github.io/bikescout/images/preview.png">
@@ -30,13 +30,13 @@
   "@type": "SoftwareApplication",
   "name": "BikeScout",
   "alternateName": "BikeScout Tactical Intelligence",
-  "description": "Advanced AI for tactical cycling intelligence. Features predictive mud logic, S-Scale terrain grading, and real-time OSM data analysis for AI-powered route planning.",
+  "description": "Open-source cycling route planner with heuristic mud analysis, technical grade hints, weather ride windows and GPX export for MTB, gravel, road and e-bike riders.",
   "applicationCategory": "MapApplication, HealthApplication",
   "operatingSystem": "Independent",
   "downloadUrl": "https://github.com/hifly81/bikescout",
   "license": "https://www.gnu.org/licenses/agpl-3.0-standalone.html",
-  "softwareVersion": "1.8.0",
-  "keywords": "AI, cycling intelligence, predictive mud logic, S-Scale MTB, OpenStreetMap AI, tactical cycling",
+  "softwareVersion": "1.9.0",
+  "keywords": "AI, cycling intelligence, heuristic mud analysis, technical grade hints, OpenStreetMap, tactical cycling",
   "author": {
     "@type": "Person",
     "name": "hifly81",
@@ -49,14 +49,14 @@
     "availability": "https://schema.org/InStock"
   },
   "featureList": [
-    "Predictive Mud Logic: AI analysis of soil and weather to predict trail conditions.",
-    "S-Scale Grading: Technical terrain classification from S0 to S5.",
-    "MCP Integration: Model Context Protocol for Claude, ChatGPT, and Cursor.",
-    "Tactical POI Discovery: Real-time identification of strategic water points and shelters.",
-    "Dynamic GPX Generation: Tailored routing based on technical skill and bike type."
+    "Mud Heuristic: 72-hour weather history with route-surface and slope proxies, reported in millimetres with low confidence.",
+    "Technical Grade Hints: OSM tags when present, otherwise confidence-scored surface and gradient inference.",
+    "MCP Integration: Typed Model Context Protocol tools for MCP-compatible clients.",
+    "Tactical POI Discovery: Route-area search for water points, shelters and other logistics.",
+    "Dynamic GPX Generation: Routed tracks exported with a tactical briefing."
   ],
   "screenshot": "https://hifly81.github.io/bikescout/images/preview.png",
-  "softwareRequirements": "Python 3.10+, MCP Client (Claude Desktop, etc.)"
+  "softwareRequirements": "Python 3.10+; ORS_API_KEY for routing and geocoding; local GGUF model for the GUI chat planner"
 }
 </script>
 
@@ -107,15 +107,15 @@
 
 <article class="max-w-3xl mx-auto py-20 px-6">
     <header class="mb-12 border-b border-slate-800 pb-12">
-        <h1 class="text-4xl md:text-6xl font-black uppercase italic text-white leading-none tracking-tighter">S-Scale <br><span class="neon-text">Trail Grading</span></h1>
-        <p class="text-slate-500 font-bold uppercase tracking-widest text-sm italic">Core Concept: Technical Difficulty Standards</p>
+        <h1 class="text-4xl md:text-6xl font-black uppercase italic text-white leading-none tracking-tighter">Technical <br><span class="neon-text">Grade Hints</span></h1>
+        <p class="text-slate-500 font-bold uppercase tracking-widest text-sm italic">OSM Tags, Surface Hints and Confidence</p>
     </header>
 
     <div class="article-content">
-        <p>In off-road exploration, distance and elevation only tell half the story. The S-Scale (Singletrail-Skala) is the international benchmark used by BikeScout to quantify the technical demand of a trail. By parsing OpenStreetMap (OSM) tags, we assign a grade from S0 to S5 to help riders determine if a mission matches their skill level and equipment.</p>
+        <p>In off-road exploration, distance and elevation only tell half the story. The Singletrail-Skala (S-Scale) is a widely used convention for perceived technical difficulty. BikeScout reads an OSM <code>mtb_scale</code>, <code>traildifficulty</code> or <code>technical_difficulty</code> tag when present; otherwise it emits a clearly labelled hint from ORS surface, waytype and gradient data.</p>
 
         <h2>Standard Classification</h2>
-        <p>BikeScout's <code>_analyze_technical_difficulty</code> module maps raw metadata into six distinct levels of technicality:</p>
+        <p>The <code>technical_difficulty</code> output carries a <code>label</code>, <code>confidence</code> and <code>source</code> so clients can tell a tag from an inference:</p>
 
         <table class="grading-table">
             <thead>
@@ -127,43 +127,38 @@
             </thead>
             <tbody>
             <tr>
-                <td class="neon-text font-bold text-lg">S0</td>
-                <td>Easy / Flow</td>
-                <td>Smooth, firm soil, no obstacles.</td>
+                <td class="neon-text font-bold text-lg">S0 - Easy</td>
+                <td>Lowest inferred hint</td>
+                <td>Smooth surface hints with no steep gradient.</td>
             </tr>
             <tr>
-                <td class="neon-text font-bold text-lg">S1</td>
-                <td>Intermediate</td>
-                <td>Small roots, loose stones, easy water bars.</td>
+                <td class="neon-text font-bold text-lg">S1 - Moderate</td>
+                <td>Low inference</td>
+                <td>Moderate surface/waytype hints.</td>
             </tr>
             <tr>
-                <td class="neon-text font-bold text-lg">S2</td>
-                <td>Advanced</td>
-                <td>Larger roots/stones, steps, shallow switchbacks.</td>
+                <td class="neon-text font-bold text-lg">S2 - Technical</td>
+                <td>Medium inference</td>
+                <td>Technical surface/waytype hints, or a steep route.</td>
             </tr>
             <tr>
-                <td class="neon-text font-bold text-lg">S3</td>
-                <td>Technical</td>
-                <td>Rock gardens, high steps, tight hairpins.</td>
+                <td class="neon-text font-bold text-lg">S3 - Difficult</td>
+                <td>High inferred hint</td>
+                <td>Highest capped inferred value.</td>
             </tr>
             <tr>
-                <td class="neon-text font-bold text-lg">S4</td>
-                <td>Extreme</td>
-                <td>Steep ramps, switchbacks requiring trial skills.</td>
-            </tr>
-            <tr>
-                <td class="neon-text font-bold text-lg">S5</td>
-                <td>Near Vertical</td>
-                <td>Maximum difficulty, high risk of falling.</td>
+                <td class="neon-text font-bold text-lg">S4+ - Expert</td>
+                <td>Fallback</td>
+                <td>Used when hints or gradient indicate very demanding terrain.</td>
             </tr>
             </tbody>
         </table>
 
-        <h2>The Visibility Factor</h2>
-        <p>Technicality isn't just about rocks; it's about pathfinding. BikeScout integrates <strong>Trail Visibility</strong> metadata into the tactical briefing. This is critical for missions in volcanic or high-alpine environments where the trail can become "Invisible" (Visibility Level 4), requiring GPS-only navigation.</p>
+        <h2>Tags, Hints and Confidence</h2>
+        <p>A tagged value is passed through as <code>S&lt;value&gt;</code> with confidence 0.9 and source <code>osm:&lt;key&gt;</code>. Without a tag, static surface/waytype hints give confidence 0.55; a gradient-only hint gives 0.3; when neither exists the label is Unknown with confidence 0. Tagged values are not normalised or validated.</p>
 
-        <h2>Strategic Deployment</h2>
-        <p>The S-Scale grading directly influences the ASI (Actionable Setup Intelligence). If BikeScout detects an S3+ segment, it will automatically trigger a "Compliance Strategy" for tire pressure, even if the rest of the route is smooth. Furthermore, for Road profiles, any segment graded above S will trigger a critical safety warning.</p>
+        <h2>How the Hint Is Used</h2>
+        <p>Technical terrain can influence tire-setup strategies such as Compliance or Pinch-Flat Protection, and is shown in the briefing with its confidence. It does not produce trail-visibility metadata, GPS-only instructions, road-profile safety warnings or a compliance guarantee.</p>
 
 
         <div class="mt-16 flex flex-wrap gap-4">
@@ -180,8 +175,8 @@
     </div>
     
     <div class="mb-4">
-        Licensed under <a href="https://github.com/hifly81/bikescout/blob/main/LICENSE" class="text-slate-400 hover:text-white transition-colors">AGPL-3.0</a> // 
-        Data by <span class="text-slate-500">OSM - ORS - Open-Meteo</span>
+        Licensed under <a href="https://github.com/hifly81/bikescout/blob/main/LICENSE" class="text-slate-400 hover:text-white transition-colors">AGPL-3.0-only</a> //
+        Data by <span class="text-slate-500">OSM - ORS/HeiGIT - Nominatim - Open-Meteo</span>
     </div>
 
     <div class="max-w-2xl mx-auto opacity-50">

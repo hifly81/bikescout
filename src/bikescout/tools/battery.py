@@ -43,8 +43,23 @@ class BatteryConfig:
     unknown_surface_crr: float = 0.020
     mud_crr_penalty_factor: float = 0.05
     mud_normalization_max_mm: float = 20.0
+    # Surface classes that already carry an explicit mud rolling-resistance cost.
+    mud_surface_classes: frozenset[str] = frozenset({"mud", "deep_mud"})
     # Heuristic fallback when no hardware motor limit is provided.
     default_motor_power_limit_w: float = 250.0
+
+
+_MUD_PENALTY_NOTES = {
+    "surface_crr_only": (
+        "Surface breakdown already contains explicit mud classes; their CRR is the "
+        "only mud cost. TAEL wetness stays advisory and is not added again."
+    ),
+    "tael_wetness_modifier": (
+        "No explicit mud class in the surface breakdown; TAEL wetness adds one "
+        "rolling-resistance modifier on top of the surface CRR."
+    ),
+    "none": "No muddy surface class and no TAEL wetness; no mud penalty applied.",
+}
 
 
 class BatteryService:
@@ -65,6 +80,7 @@ class BatteryService:
         rider_ftp_w: float = 200,
         intensity_score: int = 3,
         motor_power_limit_w: float | None = None,
+        grade_segments_m: list[tuple[float, float]] | None = None,
     ):
         battery_wh = self._coerce_positive_float(battery_wh, fallback=500.0)
         assist_level = self._normalize_assist_level(assist_level)
@@ -100,8 +116,10 @@ class BatteryService:
         p_gravity = weight_kg * self.config.gravity * velocity_ms * math.sin(theta)
         p_aero = 0.5 * self.config.air_density * self.config.cda * (velocity_ms**3)
 
+        mud_penalty_basis = self._mud_penalty_basis(surface_breakdown, mud_index)
         avg_crr = self._weighted_crr(surface_breakdown)
-        avg_crr += mud_index * self.config.mud_crr_penalty_factor
+        if mud_penalty_basis == "tael_wetness_modifier":
+            avg_crr += mud_index * self.config.mud_crr_penalty_factor
 
         p_rolling = avg_crr * weight_kg * self.config.gravity * velocity_ms * math.cos(theta)
         p_required = p_gravity + p_aero + p_rolling
@@ -121,6 +139,22 @@ class BatteryService:
 
         total_time_hours = distance_km / avg_speed_kmh if avg_speed_kmh > 0 else 0.0
         total_wh_spent = p_motor_final * total_time_hours
+        grade_model = "average_grade"
+        grade_segments_used = 0
+        if grade_segments_m:
+            segment_wh, grade_segments_used = self._segment_energy_wh(
+                grade_segments_m,
+                weight_kg=weight_kg,
+                velocity_ms=velocity_ms,
+                avg_crr=avg_crr,
+                rider_power_w=p_rider,
+                assist_cap_w=assist_cap_w,
+                motor_limit_w=motor_limit_w,
+                ambient_temp_c=ambient_temp_c,
+            )
+            if grade_segments_used:
+                total_wh_spent = segment_wh
+                grade_model = "segment_aware"
 
         remaining_wh = max(0.0, usable_wh - total_wh_spent)
         remaining_pct = round((remaining_wh / battery_wh) * 100, 1) if battery_wh > 0 else 0.0
@@ -151,14 +185,69 @@ class BatteryService:
                 "assist_level": assist_level,
                 "motor_power_limit_w": round(motor_limit_w, 1),
                 "mud_index_0_1": round(mud_index, 3),
+                "mud_penalty_basis": mud_penalty_basis,
+                "mud_penalty_note": _MUD_PENALTY_NOTES[mud_penalty_basis],
+                "grade_model": grade_model,
+                "grade_segments_used": grade_segments_used,
+                "grade_model_note": (
+                    "Energy integrated per elevation segment; grade variance is preserved."
+                    if grade_model == "segment_aware"
+                    else (
+                        "Average-grade approximation; error grows with grade variance. "
+                        "Pass grade_segments_m for segment-wise integration."
+                    )
+                ),
                 "model_basis": (
                     "Heuristic power-balance estimate; not a certified range prediction. "
-                    "Uses simplified physics, average speed/grade, and assumed rider/motor limits."
+                    "Uses simplified physics, average speed/grade, and assumed rider/motor limits. "
+                    "Mud is counted once: explicit mud surface classes use their CRR only, "
+                    "otherwise TAEL wetness adds a rolling-resistance modifier."
                 ),
                 "confidence": "low",
             },
             "tactical_advice": self._tactical_advice(status, cap_reached, assist_level),
         }
+
+    def _segment_energy_wh(
+        self,
+        segments: list[tuple[float, float]],
+        *,
+        weight_kg: float,
+        velocity_ms: float,
+        avg_crr: float,
+        rider_power_w: float,
+        assist_cap_w: float,
+        motor_limit_w: float,
+        ambient_temp_c: float,
+    ) -> tuple[float, int]:
+        """Integrate motor energy over ``(distance_m, gain_m)`` segments.
+
+        Segments with non-positive distance are ignored; if none are usable the
+        caller keeps its average-grade estimate. Speed and rider contribution
+        stay constant so this isolates the effect of grade variance.
+        """
+        total_wh = 0.0
+        used = 0
+        for entry in segments:
+            if not isinstance(entry, (tuple, list)) or len(entry) < 2:
+                continue
+            distance_m = self._coerce_positive_float(entry[0], fallback=0.0)
+            gain_m = self._coerce_float(entry[1], fallback=0.0)
+            if distance_m <= 0:
+                continue
+            grade = gain_m / distance_m
+            theta = math.atan(grade)
+            p_gravity = weight_kg * self.config.gravity * velocity_ms * math.sin(theta)
+            p_aero = 0.5 * self.config.air_density * self.config.cda * velocity_ms**3
+            p_rolling = avg_crr * weight_kg * self.config.gravity * velocity_ms * math.cos(theta)
+            p_required = p_gravity + p_aero + p_rolling
+            p_motor = min(max(0.0, p_required - rider_power_w), assist_cap_w, motor_limit_w)
+            efficiency = self._motor_efficiency(grade, ambient_temp_c)
+            p_motor_final = p_motor / efficiency if efficiency > 0 else p_motor
+            hours = distance_m / (velocity_ms * 3600)
+            total_wh += p_motor_final * hours
+            used += 1
+        return total_wh, used
 
     def _usable_capacity_at_temperature(self, battery_wh: float, ambient_temp_c: float) -> float:
         usable_wh = battery_wh * self.config.usable_capacity_factor
@@ -181,6 +270,32 @@ class BatteryService:
         return self._coerce_positive_float(
             motor_power_limit_w, fallback=self.config.default_motor_power_limit_w
         )
+
+    def _mud_penalty_basis(self, surface_breakdown: Any, mud_index: float) -> str:
+        """Choose one mud-cost strategy so wet routes are not penalized twice.
+
+        Args:
+            surface_breakdown: Surface shares supplied by the surface analyzer.
+            mud_index: Normalized TAEL wetness index (0.0-1.0).
+
+        Returns:
+            ``surface_crr_only`` when explicit mud classes already carry the
+            cost, ``tael_wetness_modifier`` when wetness must be added once, or
+            ``none`` when neither input indicates mud.
+        """
+        for surface, pct in self._surface_items(surface_breakdown):
+            key = self._normalize_surface_key(surface)
+            if key not in self.config.mud_surface_classes:
+                continue
+            try:
+                share = max(0.0, float(str(pct).replace("%", "").strip()))
+            except (TypeError, ValueError):
+                continue
+            if share > 0:
+                return "surface_crr_only"
+        if mud_index > 0:
+            return "tael_wetness_modifier"
+        return "none"
 
     def _weighted_crr(self, surface_breakdown: Any) -> float:
         surface_crr_map = {
@@ -331,6 +446,7 @@ def calculate_battery_drain(
     rider_ftp_w: float = 200,
     intensity_score: int = 3,
     motor_power_limit_w: float | None = None,
+    grade_segments_m: list[tuple[float, float]] | None = None,
 ):
     return service.calculate_battery_drain(
         battery_wh=battery_wh,
@@ -345,4 +461,5 @@ def calculate_battery_drain(
         rider_ftp_w=rider_ftp_w,
         intensity_score=intensity_score,
         motor_power_limit_w=motor_power_limit_w,
+        grade_segments_m=grade_segments_m,
     )

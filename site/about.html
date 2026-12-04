@@ -10,7 +10,7 @@
     <link rel="canonical" href="https://hifly81.github.io/bikescout/about.html">
     <link rel="icon" type="image/svg+xml" href="images/favicon.svg">
     <meta property="og:title" content="BikeScout | Tactical Cycling Intelligence">
-    <meta property="og:description" content="Stop guessing. Analyze soil drainage, technical grade and elevation with the first AI-powered cycling scout.">
+    <meta property="og:description" content="Stop guessing. Review route conditions, technical grade hints, elevation and ride windows before you ride.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://hifly81.github.io/bikescout/about.html">
     <meta property="og:image" content="https://hifly81.github.io/bikescout/images/preview.png">
@@ -30,13 +30,13 @@
   "@type": "SoftwareApplication",
   "name": "BikeScout",
   "alternateName": "BikeScout Tactical Intelligence",
-  "description": "Advanced AI for tactical cycling intelligence. Features predictive mud logic, S-Scale terrain grading, and real-time OSM data analysis for AI-powered route planning.",
+  "description": "Open-source cycling route planner with heuristic mud analysis, technical grade hints, weather ride windows and GPX export for MTB, gravel, road and e-bike riders.",
   "applicationCategory": "MapApplication, HealthApplication",
   "operatingSystem": "Independent",
   "downloadUrl": "https://github.com/hifly81/bikescout",
   "license": "https://www.gnu.org/licenses/agpl-3.0-standalone.html",
-  "softwareVersion": "1.8.0",
-  "keywords": "AI, cycling intelligence, predictive mud logic, S-Scale MTB, OpenStreetMap AI, tactical cycling",
+  "softwareVersion": "1.9.0",
+  "keywords": "AI, cycling intelligence, heuristic mud analysis, technical grade hints, OpenStreetMap, tactical cycling",
   "author": {
     "@type": "Person",
     "name": "hifly81",
@@ -49,14 +49,14 @@
     "availability": "https://schema.org/InStock"
   },
   "featureList": [
-    "Predictive Mud Logic: AI analysis of soil and weather to predict trail conditions.",
-    "S-Scale Grading: Technical terrain classification from S0 to S5.",
-    "MCP Integration: Model Context Protocol for Claude, ChatGPT, and Cursor.",
-    "Tactical POI Discovery: Real-time identification of strategic water points and shelters.",
-    "Dynamic GPX Generation: Tailored routing based on technical skill and bike type."
+    "Mud Heuristic: 72-hour weather history with route-surface and slope proxies, reported in millimetres with low confidence.",
+    "Technical Grade Hints: OSM tags when present, otherwise confidence-scored surface and gradient inference.",
+    "MCP Integration: Typed Model Context Protocol tools for MCP-compatible clients.",
+    "Tactical POI Discovery: Route-area search for water points, shelters and other logistics.",
+    "Dynamic GPX Generation: Routed tracks exported with a tactical briefing."
   ],
   "screenshot": "https://hifly81.github.io/bikescout/images/preview.png",
-  "softwareRequirements": "Python 3.10+, MCP Client (Claude Desktop, etc.)"
+  "softwareRequirements": "Python 3.10+; ORS_API_KEY for routing and geocoding; local GGUF model for the GUI chat planner"
 }
 </script>
 
@@ -120,7 +120,7 @@
             <section>
                 <h2 class="text-2xl font-black text-white uppercase italic mb-4">Philosophy</h2>
                 <p>
-                    We believe that planning a mission should be as technical as the ride itself. BikeScout is designed for who care about soil density, gradient analysis, and real-time weather vectors.
+                    We believe that planning a mission should be as technical as the ride itself. BikeScout is designed for riders who care about route-surface context, gradient analysis and weather windows.
                 </p>
                 <p>
                     By open-sourcing the AI engine, We are inviting other developers and explorers to contribute to a standard where trail intelligence is accessible, customizable, and above all, truthful.
@@ -166,8 +166,8 @@
     </div>
     
     <div class="mb-4">
-        Licensed under <a href="https://github.com/hifly81/bikescout/blob/main/LICENSE" class="text-slate-400 hover:text-white transition-colors">AGPL-3.0</a> // 
-        Data by <span class="text-slate-500">OSM - ORS - Open-Meteo</span>
+        Licensed under <a href="https://github.com/hifly81/bikescout/blob/main/LICENSE" class="text-slate-400 hover:text-white transition-colors">AGPL-3.0-only</a> //
+        Data by <span class="text-slate-500">OSM - ORS/HeiGIT - Nominatim - Open-Meteo</span>
     </div>
 
     <div class="max-w-2xl mx-auto opacity-50">

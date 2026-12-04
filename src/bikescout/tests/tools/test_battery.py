@@ -321,6 +321,83 @@ def test_calculate_battery_drain_respects_motor_limit(service):
     assert limited["assumptions"]["motor_power_limit_w"] == 250.0
 
 
+def test_segment_aware_model_differs_from_average_grade(service):
+    kwargs = dict(
+        battery_wh=500.0,
+        assist_level="Trail",
+        weight_kg=85.0,
+        ascent_m=500.0,
+        distance_km=20.0,
+        surface_breakdown={"Gravel": 100},
+        mud_index=0.0,
+        avg_speed_kmh=18.0,
+        ambient_temp_c=20.0,
+        rider_ftp_w=200,
+        intensity_score=3,
+    )
+    average = service.calculate_battery_drain(**kwargs)
+    segmented = service.calculate_battery_drain(
+        **kwargs, grade_segments_m=[(5000.0, 500.0), (15000.0, 0.0)]
+    )
+
+    assert average["assumptions"]["grade_model"] == "average_grade"
+    assert "error grows" in average["assumptions"]["grade_model_note"]
+    assert segmented["assumptions"]["grade_model"] == "segment_aware"
+    assert segmented["assumptions"]["grade_segments_used"] == 2
+    assert (
+        segmented["battery_metrics"]["estimated_drain_wh"]
+        > average["battery_metrics"]["estimated_drain_wh"]
+    )
+
+
+def test_mud_penalty_is_not_double_counted_with_explicit_mud_surface(service):
+    kwargs = dict(
+        battery_wh=500.0,
+        assist_level="Trail",
+        weight_kg=85.0,
+        ascent_m=400.0,
+        distance_km=25.0,
+        avg_speed_kmh=18.0,
+        ambient_temp_c=20.0,
+        rider_ftp_w=200,
+        intensity_score=3,
+    )
+    wet = service.calculate_battery_drain(**kwargs, surface_breakdown={"Mud": 100}, mud_index=0.8)
+    dry = service.calculate_battery_drain(**kwargs, surface_breakdown={"Mud": 100}, mud_index=0.0)
+
+    assert wet["assumptions"]["mud_penalty_basis"] == "surface_crr_only"
+    assert (
+        wet["battery_metrics"]["estimated_drain_wh"] == dry["battery_metrics"]["estimated_drain_wh"]
+    )
+    assert "not added again" in wet["assumptions"]["mud_penalty_note"]
+
+
+def test_mud_penalty_uses_single_tael_modifier_without_explicit_mud(service):
+    kwargs = dict(
+        battery_wh=500.0,
+        assist_level="Trail",
+        weight_kg=85.0,
+        ascent_m=400.0,
+        distance_km=25.0,
+        avg_speed_kmh=18.0,
+        ambient_temp_c=20.0,
+        rider_ftp_w=200,
+        intensity_score=3,
+        surface_breakdown={"Gravel": 100},
+    )
+    wet = service.calculate_battery_drain(**kwargs, mud_index=0.8)
+    dry = service.calculate_battery_drain(**kwargs, mud_index=0.0)
+
+    assert wet["assumptions"]["mud_penalty_basis"] == "tael_wetness_modifier"
+    assert (
+        wet["battery_metrics"]["estimated_drain_wh"] > dry["battery_metrics"]["estimated_drain_wh"]
+    )
+    assert (
+        service.calculate_battery_drain(**kwargs, mud_index=0.0)["assumptions"]["mud_penalty_basis"]
+        == "none"
+    )
+
+
 def test_calculate_battery_drain_default_motor_limit_is_heuristic(service):
     result = service.calculate_battery_drain(
         500,

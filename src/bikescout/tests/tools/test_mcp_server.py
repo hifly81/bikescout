@@ -171,6 +171,25 @@ class TestMcpServer:
         assert response.elevation_error is None
 
     @patch("bikescout.mcp_server.get_complete_trail_scout")
+    @patch("bikescout.mcp_server.ORS_API_KEY", "mocked_valid_api_key")
+    def test_trail_scout_forwards_ride_window(self, m_scout):
+        m_scout.return_value = {"status": "Success"}
+
+        response = trail_scout(
+            latitude=45.0,
+            longitude=9.0,
+            rider=cast(Any, None),
+            bike=cast(Any, None),
+            mission=cast(Any, None),
+            weather_window_start_hour=9,
+            weather_window_end_hour=11,
+        )
+
+        assert response.status == "Success"
+        assert m_scout.call_args.kwargs["weather_window_start"] == 9
+        assert m_scout.call_args.kwargs["weather_window_end"] == 11
+
+    @patch("bikescout.mcp_server.get_complete_trail_scout")
     @patch("bikescout.mcp_server.ORS_API_KEY", None)
     def test_trail_scout_missing_api_key_error(self, m_scout):
 
@@ -336,6 +355,24 @@ class TestMcpServer:
 
         assert response.status == "Error"
         assert capsys.readouterr().err == ""
+
+    @patch("bikescout.mcp_server.trail_scout")
+    def test_trail_scout_simple_forwards_ride_window(self, m_trail_scout):
+        m_trail_scout.return_value = FullMissionBriefingResponse.model_validate(
+            {"payload_version": "1.0", "status": "Success"}
+        )
+
+        response = trail_scout_simple(
+            latitude=45.0,
+            longitude=9.0,
+            weather_window_start_hour=8,
+            weather_window_end_hour=12,
+        )
+
+        assert response.status == "Success"
+        kwargs = m_trail_scout.call_args.kwargs
+        assert kwargs["weather_window_start_hour"] == 8
+        assert kwargs["weather_window_end_hour"] == 12
 
     @patch("bikescout.mcp_server.get_complete_trail_scout")
     @patch("bikescout.mcp_server.ORS_API_KEY", "mocked_valid_api_key")

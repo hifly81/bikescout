@@ -19,7 +19,7 @@ from __future__ import annotations
 import os
 import re
 from datetime import date, timedelta
-from typing import Any
+from typing import Any, cast
 
 import streamlit as st
 
@@ -27,6 +27,14 @@ from bikescout.tools.bike_setup import (
     default_casing_type,
     default_rim_internal_width_mm,
     default_tire_width_mm,
+)
+
+# Comma-separated location qualifiers that actually start a request clause
+# (units, ride wishes, weather asks) rather than a place name.
+_LOCATION_CLAUSE_PATTERN = re.compile(
+    r"(?i)\b(?:and|con|looking|searching|find|want|need|plan|please|ride|rides|"
+    r"route|routes|trail|trails|loop|climb|climbs|weather|mud|gpx|hard|easy|"
+    r"beginner|intermediate|expert|pro|km|kilometers?|miles?|hours?)\b"
 )
 
 
@@ -58,16 +66,26 @@ def extract_location_hint(text: str | None) -> str | None:
         return None
 
     patterns = [
-        r"(?i)\bnear(?:by)?\s+([^.;,\n]+)",
-        r"(?i)\b(?:around|in|at)\s+([^.;,\n]+)",
-        r"(?i)\b(?:vicino a|intorno a|da)\s+([^.;,\n]+)",
+        r"(?i)\bnear(?:by)?\s+([^.;\n]+)",
+        r"(?i)\b(?:around|in|at)\s+([^.;\n]+)",
+        r"(?i)\b(?:vicino a|intorno a|da)\s+([^.;\n]+)",
     ]
 
     for pat in patterns:
         match = re.search(pat, text.strip())
         if match:
             hint = match.group(1).strip()
+            # Drop trailing request clauses but keep comma qualifiers such as
+            # "Queenstown, New Zealand"; truncating at the comma loses the
+            # country and makes ambiguous place names resolve to the wrong one.
             hint = re.split(r"(?i)\s+i'm\b|\s+add\b|\s+with\b", hint)[0].strip()
+            parts = [part.strip() for part in hint.split(",") if part.strip()]
+            cleaned = parts[:1]
+            for part in parts[1:]:
+                if len(cleaned) >= 3 or _LOCATION_CLAUSE_PATTERN.search(part):
+                    break
+                cleaned.append(part)
+            hint = ", ".join(cleaned).strip(" .;:-")
             if len(hint) >= 3:
                 return hint
     return None
@@ -344,6 +362,66 @@ def extract_complexity_from_text(user_input: str) -> int | None:
     return None
 
 
+def _hour_from_token(token: str, meridiem: str | None) -> int:
+    """Convert a spoken hour token to a 0-23 hour."""
+    hour = int(token) % 24
+    if meridiem == "pm" and hour < 12:
+        hour += 12
+    elif meridiem == "am" and hour == 12:
+        hour = 0
+    return max(0, min(23, hour))
+
+
+def extract_weather_window_from_text(user_input: str) -> tuple[int | None, int | None]:
+    """
+    Extract an explicitly stated ride window from a natural-language request.
+
+    Only numeric ranges are recognized; vague dayparts are left to the planner so
+    the chosen hours remain visible in its briefing instead of being hidden here.
+
+    Args:
+        user_input: The natural-language mission request.
+    Returns:
+        Inclusive (start_hour, end_hour) in 0-23 form; either value may be None.
+    """
+    text = str(user_input or "").lower()
+    if not text:
+        return None, None
+
+    match = re.search(
+        r"\b(?:weather|ride|forecast)\s+window\b[^0-9]{0,16}?"
+        r"(?P<start>\d{1,2})(?::\d{2})?\s*(?:-|–|—|to|until|through)\s*"
+        r"(?P<end>\d{1,2})(?::\d{2})?\b",
+        text,
+    )
+    if match is None:
+        match = re.search(
+            r"\b(?:from|between)\s+(?P<start>\d{1,2})(?::\d{2})?\s*"
+            r"(?P<start_meridiem>am|pm)?\s*"
+            r"(?:-|–|—|to|until|through|and)\s+"
+            r"(?P<end>\d{1,2})(?::\d{2})?\s*(?P<end_meridiem>am|pm)?\b",
+            text,
+        )
+    if match is None:
+        return None, None
+
+    groups = match.groupdict()
+    start = _hour_from_token(groups["start"], groups.get("start_meridiem"))
+    end = _hour_from_token(groups["end"], groups.get("end_meridiem"))
+    return start, end
+
+
+def normalize_weather_window(start: Any, end: Any) -> tuple[int | None, int | None]:
+    """Bound ride-window hours to 0-23 and keep the end at or after the start."""
+    parsed_start = cast(int | None, ext_cast(start, int, None))
+    parsed_end = cast(int | None, ext_cast(end, int, None))
+    resolved_start = None if parsed_start is None else max(0, min(23, parsed_start))
+    resolved_end = None if parsed_end is None else max(0, min(23, parsed_end))
+    if resolved_start is not None and resolved_end is not None and resolved_end < resolved_start:
+        resolved_end = resolved_start
+    return resolved_start, resolved_end
+
+
 def apply_text_overrides(args: dict[str, Any], user_input: str) -> dict[str, Any]:
     """
     Override LLM-generated arguments with deterministic text-derived values.
@@ -352,8 +430,8 @@ def apply_text_overrides(args: dict[str, Any], user_input: str) -> dict[str, Any
         args: Tool arguments produced by the planner.
         user_input: The original natural-language request.
     Returns:
-        A new argument dictionary with bike_type, is_ebike, complexity and
-        off-road routing preferences corrected when stated explicitly.
+        A new argument dictionary with bike_type, is_ebike, complexity, ride window
+        and off-road routing preferences corrected when stated explicitly.
     """
     overrides: dict[str, Any] = {}
 
@@ -372,10 +450,22 @@ def apply_text_overrides(args: dict[str, Any], user_input: str) -> dict[str, Any
     if complexity is not None:
         overrides["complexity"] = clamp_complexity(complexity)
 
+    window_start, window_end = extract_weather_window_from_text(user_input)
+    if window_start is not None or window_end is not None:
+        overrides["weather_window_start_hour"] = window_start
+        overrides["weather_window_end_hour"] = window_end
+
     if not overrides:
         return dict(args)
 
-    return {**args, **overrides}
+    merged = {**args, **overrides}
+    if "weather_window_start_hour" in merged or "weather_window_end_hour" in merged:
+        merged["weather_window_start_hour"], merged["weather_window_end_hour"] = (
+            normalize_weather_window(
+                merged.get("weather_window_start_hour"), merged.get("weather_window_end_hour")
+            )
+        )
+    return merged
 
 
 def build_mission_snapshot(
@@ -402,6 +492,8 @@ def build_mission_snapshot(
         "rim_internal_width_mm": args.get("rim_internal_width_mm"),
         "casing_type": args.get("casing_type"),
         "tubeless": args.get("tubeless"),
+        "weather_window_start_hour": args.get("weather_window_start_hour"),
+        "weather_window_end_hour": args.get("weather_window_end_hour"),
     }
 
     if route_mode == "point_to_point":
@@ -429,10 +521,30 @@ def summarize_mission(ctx: dict) -> str:
 
 
 def resolve_location_query(args: dict, user_input: str) -> str | None:
+    """
+    Resolve the location query, preferring the explicit text over the LLM argument.
+
+    The planner sometimes shortens "Queenstown, New Zealand" to "Queenstown",
+    which is ambiguous and can resolve to another continent. When the text hint
+    extends the LLM value with a qualifier, the full text hint wins.
+    """
+    arg_location = str(args.get("location_name") or "").strip()
+    hint = extract_location_hint(user_input)
+
+    location = arg_location
+    if hint:
+        hint_extends_arg = (
+            arg_location
+            and len(hint) > len(arg_location)
+            and hint.casefold().startswith(arg_location.casefold())
+            and not hint[len(arg_location)].isalnum()
+        )
+        if not arg_location or hint_extends_arg:
+            location = hint
+
     return (
-        args.get("location_name")
+        location
         or st.session_state.get("last_location_query")
-        or extract_location_hint(user_input)
         or (st.session_state.get("mission_context") or {}).get("location_name")
     )
 
@@ -666,6 +778,7 @@ def init_session_state() -> None:
         "pending_chat_prompt": None,
         "pending_chat_hidden": False,
         "pending_plan_request": None,
+        "langfuse_session_id": "",
         "rider_profile": {
             "bike_type": "mtb",
             "tire_size": "29",

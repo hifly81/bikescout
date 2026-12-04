@@ -3,14 +3,14 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Cycling Safety Thresholds Explained | Weather Risk and Ride Decision Intelligence</title>
-    <meta name="description" content="Understand BikeScout safety thresholds for cycling, including weather risk, wind exposure, heat stress, terrain danger, and tactical go or no-go ride decisions.">
+    <title>Cycling Weather Thresholds Explained | Ride Window Verdicts and Gear Advice</title>
+    <meta name="description" content="See the fixed weather thresholds BikeScout applies to hourly forecasts, including rain, wind and gust scores, apparent-temperature gear bands and ride-window verdicts.">
     <meta name="keywords" content="AI, Model Context Protocol, MTB Intelligence, Gravel Scouting, Cycling Geodata, Mud Prediction, Trail Analysis">
     <meta name="robots" content="index, follow">
     <link rel="canonical" href="https://hifly81.github.io/bikescout/encyclopedia/dst_enc.html">
     <link rel="icon" type="image/svg+xml" href="../images/favicon.svg">
     <meta property="og:title" content="BikeScout | Tactical Cycling Intelligence">
-    <meta property="og:description" content="Stop guessing. Analyze soil drainage, technical grade and elevation with the first AI-powered cycling scout.">
+    <meta property="og:description" content="Stop guessing. Review route conditions, technical grade hints, elevation and ride windows before you ride.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://hifly81.github.io/bikescout/encyclopedia/dst_enc.html">
     <meta property="og:image" content="https://hifly81.github.io/bikescout/images/preview.png">
@@ -30,13 +30,13 @@
   "@type": "SoftwareApplication",
   "name": "BikeScout",
   "alternateName": "BikeScout Tactical Intelligence",
-  "description": "Advanced AI product for tactical cycling intelligence. Features predictive mud logic, S-Scale terrain grading, and real-time OSM data analysis for AI-powered route planning.",
+  "description": "Open-source cycling route planner with heuristic mud analysis, technical grade hints, weather ride windows and GPX export for MTB, gravel, road and e-bike riders.",
   "applicationCategory": "MapApplication, HealthApplication",
   "operatingSystem": "Independent",
   "downloadUrl": "https://github.com/hifly81/bikescout",
   "license": "https://www.gnu.org/licenses/agpl-3.0-standalone.html",
-  "softwareVersion": "1.8.0",
-  "keywords": "AI, cycling intelligence, predictive mud logic, S-Scale MTB, OpenStreetMap AI, tactical cycling",
+  "softwareVersion": "1.9.0",
+  "keywords": "AI, cycling intelligence, heuristic mud analysis, technical grade hints, OpenStreetMap, tactical cycling",
   "author": {
     "@type": "Person",
     "name": "hifly81",
@@ -49,14 +49,14 @@
     "availability": "https://schema.org/InStock"
   },
   "featureList": [
-    "Predictive Mud Logic: AI analysis of soil and weather to predict trail conditions.",
-    "S-Scale Grading: Technical terrain classification from S0 to S5.",
-    "MCP Integration: Model Context Protocol for Claude, ChatGPT, and Cursor.",
-    "Tactical POI Discovery: Real-time identification of strategic water points and shelters.",
-    "Dynamic GPX Generation: Tailored routing based on technical skill and bike type."
+    "Mud Heuristic: 72-hour weather history with route-surface and slope proxies, reported in millimetres with low confidence.",
+    "Technical Grade Hints: OSM tags when present, otherwise confidence-scored surface and gradient inference.",
+    "MCP Integration: Typed Model Context Protocol tools for MCP-compatible clients.",
+    "Tactical POI Discovery: Route-area search for water points, shelters and other logistics.",
+    "Dynamic GPX Generation: Routed tracks exported with a tactical briefing."
   ],
   "screenshot": "https://hifly81.github.io/bikescout/images/preview.png",
-  "softwareRequirements": "Python 3.10+, MCP Client (Claude Desktop, etc.)"
+  "softwareRequirements": "Python 3.10+; ORS_API_KEY for routing and geocoding; local GGUF model for the GUI chat planner"
 }
 </script>
 
@@ -106,39 +106,50 @@
 
 <article class="max-w-3xl mx-auto py-20 px-6">
     <header class="mb-12 border-b border-slate-800 pb-12">
-        <h1 class="text-4xl md:text-6xl font-black uppercase italic text-white leading-none tracking-tighter">Dynamic <br><span class="neon-text">Safety Thresholds (DST)</span></h1>
-        <p class="text-slate-500 font-bold uppercase tracking-widest text-sm italic">Tactical Weather Logic & Multi-Factor Risk Assessment</p>
+        <h1 class="text-4xl md:text-6xl font-black uppercase italic text-white leading-none tracking-tighter">Weather <br><span class="neon-text">Safety Thresholds (DST)</span></h1>
+        <p class="text-slate-500 font-bold uppercase tracking-widest text-sm italic">Fixed Thresholds & Ride-Window Verdicts</p>
     </header>
 
     <div class="article-content">
-        <p>In tactical cycling, a 20 km/h wind means a slight annoyance, but a 45 km/h wind on an exposed ridge is a mission-critical hazard. <strong>Dynamic Safety Thresholds (DST)</strong> is the engine within BikeScout that translates raw meteorological telemetry into actionable safety protocols.</p>
+        <p>In tactical cycling, wind, rain and temperature change how a ride feels. <strong>Weather Safety Thresholds (DST)</strong> is the name for BikeScout’s fixed, cycling-oriented checks on hourly Open-Meteo data. The result is a verdict and gear advice.</p>
 
         <h2>Beyond Raw Data</h2>
-        <p>Weather stations provide values; DST provides <strong>context</strong>. By applying specific cycling-centric thresholds to temperature, precipitation probability, and wind velocity, BikeScout can identify dangerous conditions that general-purpose weather apps often ignore.</p>
+        <p>Weather stations provide values; DST provides <strong>context</strong>. It checks rain amount and probability, combines wind and gusts into a risk score, and reads apparent temperature. A ride window filters the same hourly data before the verdict is rebuilt.</p>
 
         <div class="logic-card">
-            <h3 class="text-white font-bold mb-4 mono text-sm">// RISK CATEGORIES</h3>
+            <h3 class="text-white font-bold mb-4 mono text-sm">// IMPLEMENTED VERDICTS</h3>
             <ul class="space-y-4">
                 <li class="flex gap-4">
-                    <span class="text-red-500 font-black">CRITICAL:</span>
-                    <span class="text-slate-400 text-sm">Wind > 45 km/h or Rain > 50%. High risk of structural trail failure or uncontrollable bike handling.</span>
+                    <span class="text-red-500 font-black">NOT RECOMMENDED:</span>
+                    <span class="text-slate-400 text-sm">Rain above 10 mm or wind risk score above 55 in the worst analyzed hour, where score = 0.4 × wind + 0.6 × gusts. Riding is unsafe under these thresholds.</span>
                 </li>
                 <li class="flex gap-4">
-                    <span class="text-orange-500 font-black">EXPOSURE:</span>
-                    <span class="text-slate-400 text-sm">Temp > 30°C. High heat exhaustion risk. Electrolyte and hydration protocols activated.</span>
+                    <span class="text-orange-500 font-black">CAUTION:</span>
+                    <span class="text-slate-400 text-sm">Rain above 2 mm or wind risk score above 35 in the worst analyzed hour. Use extreme care and adjust the ride.</span>
                 </li>
                 <li class="flex gap-4">
-                    <span class="text-blue-400 font-black">THERMAL:</span>
-                    <span class="text-slate-400 text-sm">Temp < 7°C. Hypothermia risk in descents. Recommendation for thermal layering.</span>
+                    <span class="text-yellow-400 font-black">WATCH:</span>
+                    <span class="text-slate-400 text-sm">Rain probability above 30% or wind speed above 25 km/h in the worst analyzed hour. Manageable for experienced riders; monitor changes.</span>
+                </li>
+                <li class="flex gap-4">
+                    <span class="text-green-400 font-black">CLEAR:</span>
+                    <span class="text-slate-400 text-sm">No threshold exceeded: rain up to 2 mm, rain probability up to 30%, wind risk score up to 35 and wind speed up to 25 km/h. Weather check only, not a Go/No-Go verdict. Verify conditions locally.</span>
+                </li>
+                <li class="flex gap-4">
+                    <span class="text-slate-400 font-black">UNAVAILABLE:</span>
+                    <span class="text-slate-400 text-sm">Required hourly data is missing; no threshold is evaluated, no verdict is invented and safe conditions are not implied.</span>
                 </li>
             </ul>
         </div>
 
-        <h2>Multi-Factor Assessment</h2>
-        <p>The strength of DST lies in its ability to understand the environment. For example, a "Chilly" warning at 14°C triggers a recommendation for arm warmers, a specific tactical gear advice that ensures the rider maintains optimal core temperature throughout the mission.</p>
+        <h2>Apparent Temperature and Gear</h2>
+        <p>Clothing bands use apparent temperature, not just the air reading: below 5°C is Deep Winter, up to 12°C is Spring/Fall, up to 25°C is Standard, and above 25°C is High Summer. At 14°C the band is Standard. A ride window filters the forecast hours and rebuilds the verdict from those hours.</p>
 
-        <h2>Integration with Mud Intelligence</h2>
-        <p>DST data is directly fed into the <strong>TAEL® Model</strong>. High precipitation probability scores don't just trigger a "Rain" warning; they update the <code>mud_risk_score</code> for the next 72 hours, creating a persistent memory of the terrain's state.</p>
+        <h2>Weather Verdicts vs Go/No-Go</h2>
+        <p><code>check_trail_weather</code> applies the fixed thresholds above and returns a worst-hour verdict. <code>ride_window_planner</code> is a separate heuristic: it scores solar-bounded hourly windows from 100, subtracting penalties for rain, wind, cold, heat and mud, then returns GO / CAUTION / NO-GO. Both are planning signals.</p>
+
+        <h2>Separate from Mud Intelligence</h2>
+        <p>Weather verdicts and the <strong>TAEL® mud heuristic</strong> are separate, stateless calls. TAEL fetches its own 72-hour weather history; DST checks the requested forecast day or ride window. Rain probability does not update a persistent mud score, and no trail state is stored between requests.</p>
 
         <div class="mt-16 flex flex-wrap gap-4">
             <span class="bg-slate-900 border border-slate-700 px-3 py-1 text-[10px] mono uppercase text-slate-400">#Risk-Management</span>
@@ -154,8 +165,8 @@
     </div>
     
     <div class="mb-4">
-        Licensed under <a href="https://github.com/hifly81/bikescout/blob/main/LICENSE" class="text-slate-400 hover:text-white transition-colors">AGPL-3.0</a> // 
-        Data by <span class="text-slate-500">OSM - ORS - Open-Meteo</span>
+        Licensed under <a href="https://github.com/hifly81/bikescout/blob/main/LICENSE" class="text-slate-400 hover:text-white transition-colors">AGPL-3.0-only</a> //
+        Data by <span class="text-slate-500">OSM - ORS/HeiGIT - Nominatim - Open-Meteo</span>
     </div>
 
     <div class="max-w-2xl mx-auto opacity-50">

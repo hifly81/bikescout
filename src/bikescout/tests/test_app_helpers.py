@@ -29,8 +29,11 @@ from bikescout.app_helpers import (
     extract_location_hint,
     extract_point_to_point,
     extract_prefer_offroad_from_text,
+    extract_weather_window_from_text,
     normalize_bike_type,
+    normalize_weather_window,
     normalize_tire_size,
+    resolve_location_query,
     resolve_profile,
     resolve_route_mode,
     summarize_mission,
@@ -89,8 +92,77 @@ class TestExtractLocationHint:
         assert extract_location_hint("Find routes near Milan add climbs") == "Milan"
         assert extract_location_hint("Find routes near Rome with waterfalls") == "Rome"
 
+    def test_keeps_country_qualifier_after_comma(self):
+        assert (
+            extract_location_hint(
+                "25 km enduro ride near Queenstown, New Zealand with hard climbs, "
+                "weather, mud analysis and GPX."
+            )
+            == "Queenstown, New Zealand"
+        )
+        assert extract_location_hint("Find trails near Boulder, Colorado") == ("Boulder, Colorado")
+
+    def test_keeps_at_most_three_comma_parts(self):
+        assert extract_location_hint("Ride near Finale Ligure, SV, Italy, extra") == (
+            "Finale Ligure, SV, Italy"
+        )
+
+    def test_drops_comma_clauses_that_are_not_place_qualifiers(self):
+        assert extract_location_hint("I'm in Boulder, Colorado, looking for a 30 km ride") == (
+            "Boulder, Colorado"
+        )
+        assert extract_location_hint("Plan a ride in Boulder, Colorado, 30 km, hard") == (
+            "Boulder, Colorado"
+        )
+        assert extract_location_hint("Percorsi vicino a Trento, Italia, con salite") == (
+            "Trento, Italia"
+        )
+
+    def test_keeps_multiword_place_with_conjunction(self):
+        assert extract_location_hint("ride near Brighton and Hove") == ("Brighton and Hove")
+        assert extract_location_hint("ride near Con Son, Vietnam") == "Con Son, Vietnam"
+
     def test_returns_none_for_too_short_hint(self):
         assert extract_location_hint("in a") is None
+
+
+class TestResolveLocationQuery:
+    def test_prefers_full_text_hint_over_truncated_llm_argument(self, monkeypatch):
+        monkeypatch.setattr(
+            "bikescout.app_helpers.st.session_state",
+            {"last_location_query": None, "mission_context": {}},
+        )
+        args = {"location_name": "Queenstown"}
+        query = resolve_location_query(
+            args,
+            "25 km enduro ride near Queenstown, New Zealand with hard climbs",
+        )
+        assert query == "Queenstown, New Zealand"
+
+    def test_keeps_llm_argument_when_text_hint_is_not_more_specific(self, monkeypatch):
+        monkeypatch.setattr(
+            "bikescout.app_helpers.st.session_state",
+            {"last_location_query": None, "mission_context": {}},
+        )
+        args = {"location_name": "Queenstown, New Zealand"}
+        query = resolve_location_query(args, "ride near Queenstown")
+        assert query == "Queenstown, New Zealand"
+
+    def test_falls_back_to_session_when_text_has_no_hint(self, monkeypatch):
+        monkeypatch.setattr(
+            "bikescout.app_helpers.st.session_state",
+            {"last_location_query": "Finale Ligure", "mission_context": {}},
+        )
+        assert resolve_location_query({}, "plan a 40 km loop") == "Finale Ligure"
+
+    def test_text_hint_wins_over_stale_session_location(self, monkeypatch):
+        monkeypatch.setattr(
+            "bikescout.app_helpers.st.session_state",
+            {"last_location_query": "Finale Ligure", "mission_context": {}},
+        )
+        assert resolve_location_query({}, "ride near Queenstown, New Zealand") == (
+            "Queenstown, New Zealand"
+        )
 
 
 class TestExtractPointToPoint:
@@ -235,6 +307,61 @@ class TestDifficultyToWaypoints:
 
     def test_never_produces_invalid_waypoint_count(self):
         assert all(3 <= difficulty_to_waypoints(value) <= 10 for value in range(-5, 15))
+
+
+class TestWeatherWindowHelpers:
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("weather window 9-12 near Trento", (9, 12)),
+            ("ride window 08:00–13:30", (8, 13)),
+            ("from 8am to 1pm", (8, 13)),
+            ("between 21:00 and 23:00", (21, 23)),
+            ("an easy loop, no time mentioned", (None, None)),
+            ("morning ride near Bolzano", (None, None)),
+        ],
+    )
+    def test_extracts_only_explicit_ranges(self, text, expected):
+        assert extract_weather_window_from_text(text) == expected
+
+    @pytest.mark.parametrize(
+        ("start", "end", "expected"),
+        [
+            (None, None, (None, None)),
+            ("09:00", "12", (9, 12)),
+            (-3, 27, (0, 23)),
+            (14, 11, (14, 14)),
+            (8, None, (8, None)),
+        ],
+    )
+    def test_normalizes_bounds(self, start, end, expected):
+        assert normalize_weather_window(start, end) == expected
+
+    def test_text_override_wins_and_normalizes(self):
+        result = apply_text_overrides(
+            {"weather_window_start_hour": 15, "weather_window_end_hour": 18},
+            "ride window 08:00-12:00",
+        )
+
+        assert result["weather_window_start_hour"] == 8
+        assert result["weather_window_end_hour"] == 12
+
+    def test_snapshot_preserves_ride_window(self):
+        ctx = build_mission_snapshot(
+            location_name="Trento",
+            lat=46.07,
+            lon=11.12,
+            args={
+                "bike_type": "mtb",
+                "tire_size": "29",
+                "weather_window_start_hour": 8,
+                "weather_window_end_hour": 12,
+            },
+            distance_km=30,
+        )
+
+        assert ctx["weather_window_start_hour"] == 8
+        assert ctx["weather_window_end_hour"] == 12
 
 
 class TestBuildMissionSnapshot:

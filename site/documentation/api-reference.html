@@ -46,7 +46,7 @@
 
         <section id="overview" class="mb-14">
             <div class="bg-card border border-custom rounded-2xl p-8 shadow-xl">
-                <p class="text-emerald-400 font-mono text-sm uppercase tracking-widest mb-3">BikeScout / v1.8.0</p>
+                <p class="text-emerald-400 font-mono text-sm uppercase tracking-widest mb-3">BikeScout / v1.9.0</p>
                 <h1 class="text-4xl md:text-5xl font-black text-white mb-4">API Reference</h1>
                 <p class="text-slate-300 text-lg leading-relaxed max-w-4xl">
                     Standard reference for the BikeScout Model Context Protocol server. This document covers the
@@ -197,9 +197,11 @@
                     <div class="bg-slate-800/30 rounded-lg p-4 border border-slate-700/50 mt-4">
                         <p class="text-sm text-slate-300 leading-relaxed">
                             <strong class="text-emerald-400">Single-route consistency:</strong> the orchestrator selects one ORS route (applying distance flexibility and the
-                            directional anchor, with up to three seeds when a bias is set) and passes that exact route feature to the surface analyzer. Surface composition,
-                            ascent, gradients and climbs are therefore computed from the same geometry used for the GPX track, tactical map and elevation profile — no
-                            second routing request is issued for surface analysis, so reported metrics never disagree with the exported route.
+                            directional anchor, with up to three seeds when a bias is set or the first route falls outside <code>distance_flex_percent</code>) and passes that
+                            exact route feature to the surface analyzer. Surface composition, ascent, gradients and climbs are therefore computed from the same geometry used for
+                            the GPX track, tactical map and elevation profile — no second routing request is issued for surface analysis, so reported metrics never disagree with
+                            the exported route. If no candidate falls inside the allowed range, a <code>distance_tolerance_exceeded</code> warning is returned instead of inventing
+                            a closer route.
                         </p>
                     </div>
                 </div>
@@ -211,7 +213,8 @@
                     <p class="text-sm text-slate-400 mt-2 leading-relaxed">
                         This exercises distance flexibility, the directional anchor and multi-seed selection. Verify that the reported
                         <code>distance_km</code>, <code>ascent_m</code> and <code>climb_list</code> match the geometry in the downloaded
-                        GPX/map/elevation assets, and that only one routing pass is billed to ORS.
+                        GPX/map/elevation assets, that the reported distance is inside the configured tolerance, and that surface analysis
+                        does not trigger a second routing pass.
                     </p>
                 </div>
 
@@ -325,6 +328,18 @@
                                 <td class="text-blue-400/70 italic text-xs">Default: false</td>
                                 <td>Generate a nutrition plan report.</td>
                             </tr>
+                            <tr>
+                                <td class="py-2 px-3"><code>weather_window_start_hour</code></td>
+                                <td class="py-2 px-3 text-blue-300"><code>int | null</code></td>
+                                <td class="text-blue-400/70 italic text-xs">Default: null</td>
+                                <td>Optional inclusive ride-window start hour (0-23); defaults to a duration-aware window.</td>
+                            </tr>
+                            <tr>
+                                <td class="py-2 px-3"><code>weather_window_end_hour</code></td>
+                                <td class="py-2 px-3 text-blue-300"><code>int | null</code></td>
+                                <td class="text-blue-400/70 italic text-xs">Default: null</td>
+                                <td>Optional inclusive ride-window end hour (0-23); defaults to the mission duration or 19:00.</td>
+                            </tr>
                             </tbody>
                         </table>
                     </div>
@@ -369,6 +384,8 @@
                         Flat-argument convenience wrapper around <code>trail_scout</code> for quick route generation. Only <code>latitude</code> and <code>longitude</code> are
                         required; all other inputs have sensible defaults. It builds the rider, bike and mission models internally, so the same surface analysis,
                         S-scale grading, TAEL™ mud risk and ASI pressure output are returned.
+                        An explicit ride window can be supplied with <code>weather_window_start_hour</code>
+                        and <code>weather_window_end_hour</code>; otherwise the duration-aware forecast window is used.
                     </p>
                     <div class="bg-slate-800/30 rounded-lg p-4 border border-slate-700/50 mt-4">
                         <p class="text-sm text-slate-300 leading-relaxed">
@@ -417,13 +434,13 @@
                                 <td class="py-2 px-3"><code>gender</code></td>
                                 <td class="py-2 px-3 text-blue-300"><code>enum</code></td>
                                 <td class="text-blue-400/70 italic text-xs">Default: "male"</td>
-                                <td><code>male</code> or <code>female</code>; scales sweat rate.</td>
+                                <td><code>male</code> or <code>female</code>. Applies a conservative 10% reduction to unmeasured fluid estimates only at 30&nbsp;°C or hotter with intensity 4+; a measured sweat rate overrides it.</td>
                             </tr>
                             <tr>
                                 <td class="py-2 px-3"><code>sweat_profile</code></td>
                                 <td class="py-2 px-3 text-blue-300"><code>enum</code></td>
                                 <td class="text-blue-400/70 italic text-xs">Default: "standard"</td>
-                                <td>Genetic sodium loss: <code>low</code>, <code>standard</code>, <code>high</code>, or <code>extreme</code>.</td>
+                                <td>Self-reported sweat sodium concentration profile: <code>low</code>, <code>standard</code>, <code>high</code>, or <code>extreme</code>. A measured sweat test is needed to personalise it.</td>
                             </tr>
                             <tr>
                                 <td class="py-2 px-3"><code>fitness_level</code></td>
@@ -543,7 +560,7 @@
                                 <td class="py-2 px-3"><code>distance_flex_percent</code></td>
                                 <td class="py-2 px-3 text-blue-300"><code>int</code></td>
                                 <td class="text-blue-400/70 italic text-xs">Default: 10</td>
-                                <td>Allowed tolerance around the requested distance when route character matters more.</td>
+                                <td>Allowed ± percentage around the requested round-trip distance. The first ORS route is checked against this range and alternative seeds are tried when it falls outside; a <code>distance_tolerance_exceeded</code> warning is returned if none matches.</td>
                             </tr>
                             <tr>
                                 <td class="py-2 px-3"><code>priority_mode</code></td>
@@ -629,6 +646,18 @@
                                 <td class="text-slate-500">Optional</td>
                                 <td>Analysis date (YYYY-MM-DD). Defaults to tomorrow; max 5 days ahead.</td>
                             </tr>
+                            <tr>
+                                <td class="py-2 px-3"><code>weather_window_start_hour</code></td>
+                                <td class="py-2 px-3 text-blue-300"><code>int | null</code></td>
+                                <td class="text-blue-400/70 italic text-xs">Default: null</td>
+                                <td>Optional inclusive ride-window start hour (0-23); defaults to a duration-aware window.</td>
+                            </tr>
+                            <tr>
+                                <td class="py-2 px-3"><code>weather_window_end_hour</code></td>
+                                <td class="py-2 px-3 text-blue-300"><code>int | null</code></td>
+                                <td class="text-blue-400/70 italic text-xs">Default: null</td>
+                                <td>Optional inclusive ride-window end hour (0-23); defaults to the mission duration or 19:00.</td>
+                            </tr>
                             </tbody>
                         </table>
                     </div>
@@ -673,7 +702,7 @@
                         Cycling-specific weather assistant for real-time decisions and event planning.
                         It provides local analysis of temperature, precipitation, wind and WMO conditions for the whole requested day.
                         <strong>Analysis scope:</strong> the safety advice always scans every hourly slot of that day; <code>target_hour</code> only sets the reference conditions.
-                        Missing or inconsistent provider data returns an explicit Error instead of a [GO] verdict.
+                        Missing or inconsistent provider data returns an explicit Error instead of a <code>CLEAR</code> weather-threshold status.
                     </p>
                 </div>
 
@@ -732,7 +761,7 @@
                         <li class="flex gap-2"><span class="text-blue-400">●</span> <strong>metadata:</strong> Contextual data including timezone, resolved coordinates, source and analyzed hourly range.</li>
                         <li class="flex gap-2"><span class="text-blue-400">●</span> <strong>tactical_forecast:</strong> Numeric hourly breakdown of temperature, rain probability, wind bearing and WMO condition.</li>
                         <li class="flex gap-2"><span class="text-blue-400">●</span> <strong>reference_conditions:</strong> Verified reference-hour values and mean bearing after ride-window filtering.</li>
-                        <li class="flex gap-2"><span class="text-blue-400">●</span> <strong>safety_advice:</strong> Worst-hour wind risk and peak rain across the whole day, or an explicit [UNAVAILABLE] verdict when data is missing.</li>
+                        <li class="flex gap-2"><span class="text-blue-400">●</span> <strong>safety_advice:</strong> Worst-hour wind risk and peak rain across the whole day, with an unbracketed status and a threshold-based explanation, or an explicit UNAVAILABLE verdict when data is missing.</li>
                     </ul>
                 </div>
             </div>
@@ -821,6 +850,7 @@
                         <li class="flex gap-2"><span class="text-blue-400">●</span> <strong>metadata:</strong> Analyzed date, surface, solar window, requested duration, mud availability/confidence.</li>
                         <li class="flex gap-2"><span class="text-blue-400">●</span> <strong>planner_report.verdict:</strong> The final <strong>GO/CAUTION/NO-GO</strong> verdict with <strong>planner_report.tactical_color</strong> (Green/Yellow/Red).</li>
                         <li class="flex gap-2"><span class="text-blue-400">●</span> <strong>planner_report.environmental_briefing:</strong> Rain/wind/temp summary plus mud score availability; may include caution message when mud is unavailable.</li>
+                        <li class="flex gap-2"><span class="text-blue-400">●</span> <strong>planner_report.confidence_score:</strong> Heuristic score of the best daylight window from 0 to 100, starting at 100 and losing points for rain, wind, temperature and mud. It is not a statistical confidence: above 75 is GO, above 40 is CAUTION, otherwise NO-GO. The Streamlit UI shows the same formula and thresholds in a popover.</li>
                         <li class="flex gap-2"><span class="text-blue-400">●</span> <strong>planner_report.best_window:</strong> The specific time range identified as safest, or <code>N/A</code>.</li>
                         <li class="flex gap-2"><span class="text-blue-400">●</span> <strong>planner_report.mud_risk_impact:</strong> TAEL mud index in mm when available, otherwise <code>Unavailable</code>.</li>
                     </ul>
@@ -845,9 +875,9 @@
                 <div>
                     <h4 class="text-sm font-semibold text-slate-400 uppercase tracking-wider mb-2">Description</h4>
                     <p class="text-slate-300 leading-relaxed">
-                        <strong>Physiological Intelligence Engine.</strong> This tool generates a mission-specific fueling strategy by cross-referencing localized weather dynamics
-                        (heat index, humidity, and solar radiation) with the predicted intensity of the effort. It calculates sweat rates and glycogen depletion
-                        to provide precise targets for fluids, carbohydrates, and sodium.
+                        <strong>Physiological Intelligence Engine.</strong> This tool builds a bounded fueling plan from ride-window temperature, predicted
+                        intensity, rider mass and optional measured sweat rate. Carbohydrate tiers follow published endurance ranges; sodium uses a
+                        self-reported sweat profile. Humidity is reported as context but does not change the fluid target.
                     </p>
                 </div>
 
@@ -899,7 +929,7 @@
                                 <td class="py-2 px-3"><code>gender</code></td>
                                 <td class="py-2 px-3 text-blue-300"><code>string</code></td>
                                 <td class="text-blue-400/70 italic text-xs">Default: male</td>
-                                <td>"male" or "female". Recorded for context; it does not change the fluid target without a measured sweat rate.</td>
+                                <td>"male" or "female". Applies a conservative 10% reduction to unmeasured fluid estimates only at 30&nbsp;°C or hotter with intensity 4+; a measured sweat rate overrides it.</td>
                             </tr>
                             <tr>
                                 <td class="py-2 px-3"><code>sweat_profile</code></td>
@@ -1006,7 +1036,7 @@
                                 <td class="py-2 px-3"><code>rider_gender</code></td>
                                 <td class="py-2 px-3 text-blue-300"><code>string</code></td>
                                 <td class="text-blue-400/70 italic text-xs">Default: male</td>
-                                <td>Rider gender: <code>male</code> or <code>female</code>.</td>
+                                <td>Rider gender: <code>male</code> or <code>female</code>. Used by the nutrition overlay as a conservative high-heat adjustment to unmeasured fluid estimates.</td>
                             </tr>
                             <tr>
                                 <td class="py-2 px-3"><code>rider_fitness_level</code></td>
@@ -1103,7 +1133,7 @@
                         <thead><tr><th>Field</th><th>Type</th><th>Default</th><th>Description</th></tr></thead>
                         <tbody>
                         <tr><td><code>weight_kg</code></td><td><code>float</code></td><td>75.0</td><td>Rider weight in kilograms. Critical for tire pressure and energy modeling.</td></tr>
-                        <tr><td><code>gender</code></td><td><code>string</code></td><td>male</td><td>Rider gender: <code>male</code> or <code>female</code>.</td></tr>
+                        <tr><td><code>gender</code></td><td><code>string</code></td><td>male</td><td>Rider gender: <code>male</code> or <code>female</code>. Used only as a conservative high-heat adjustment to unmeasured fluid estimates; a measured sweat rate takes precedence.</td></tr>
                         <tr><td><code>fitness_level</code></td><td><code>string</code></td><td>intermediate</td><td>Rider athletic preparation level: <code>beginner</code>, <code>intermediate</code>, or <code>pro</code>. Affects fatigue and climbing logic.</td></tr>
                         <tr><td><code>sweat_profile</code></td><td><code>string</code></td><td>standard</td><td>Self-reported sweat sodium concentration profile: <code>low</code> (~400 mg/L), <code>standard</code> (~800 mg/L), <code>high</code> (~1200 mg/L), or <code>extreme</code> (~1800 mg/L). A measured sweat test is needed to personalise it.</td></tr>
                         <tr><td><code>sweat_rate_ml_per_hour</code></td><td><code>number | null</code></td><td><code>null</code></td><td>Optional measured whole-body sweat rate (ml/h) from a timed weigh-in; overrides the population fluid estimate.</td></tr>
@@ -1143,7 +1173,7 @@
                         <tr><td><code>direction_bias</code></td><td><code>list[string]</code></td><td>[]</td><td>Preferred geographic route bias. Accepted values: <code>north</code>, <code>south</code>, <code>east</code>, <code>west</code>, for example <code>["south"]</code> or <code>["south", "east"]</code>.</td></tr>
                         <tr><td><code>avoid_urban</code></td><td><code>bool</code></td><td>false</td><td>Bias route generation away from dense urban sections when possible. Combined with <code>prefer_rural</code>, <code>priority_mode=ride_character_first</code> and an off-road bike type, this also ranks already-fetched ORS candidates by off-road share without extra routing requests.</td></tr>
                         <tr><td><code>prefer_rural</code></td><td><code>bool</code></td><td>false</td><td>Bias route generation toward quieter countryside roads and lower-density riding environments when possible. See <code>avoid_urban</code> for the off-road candidate ranking behavior.</td></tr>
-                        <tr><td><code>distance_flex_percent</code></td><td><code>int</code></td><td>10</td><td>Allowed flexibility around the requested target distance when route character matters more than exact mileage.</td></tr>
+                        <tr><td><code>distance_flex_percent</code></td><td><code>int</code></td><td>10</td><td>Allowed ± percentage around the requested round-trip distance. Routes outside the range trigger alternative-seed checks and, if none matches, a <code>distance_tolerance_exceeded</code> warning.</td></tr>
                         <tr><td><code>priority_mode</code></td><td><code>string</code></td><td>balanced</td><td>Optimization mode for route generation: <code>balanced</code>, <code>distance_first</code>, or <code>ride_character_first</code>.</td></tr>
                         </tbody>
                     </table>
@@ -1419,6 +1449,8 @@
                         <tr><td><code>warnings</code></td><td><code>list[string]</code></td><td><code>[]</code></td><td>Setup-specific warnings such as pinch-flat risk or rim-width mismatch.</td></tr>
                         <tr><td><code>confidence</code></td><td><code>string | null</code></td><td><code>null</code></td><td>Confidence in the recommendation: <code>low</code> for the current heuristic, uncalibrated model.</td></tr>
                         <tr><td><code>model_basis</code></td><td><code>string | null</code></td><td><code>null</code></td><td>Short description of the model and its calibration status.</td></tr>
+                        <tr><td><code>pressure_bounds_psi</code></td><td><code>dict[string, float] | null</code></td><td><code>null</code></td><td>Physical low/high PSI bounds applied to the recommendation.</td></tr>
+                        <tr><td><code>calibration_note</code></td><td><code>string | null</code></td><td><code>null</code></td><td>Explicit note on heuristic calibration and input completeness.</td></tr>
                         <tr><td><code>tactical_display</code></td><td><code>string</code></td><td>-</td><td>Human-readable string with differential pressures, for example <code>F: 20.0 PSI | R: 25.5 PSI (1.38/1.76 bar)</code>.</td></tr>
                         </tbody>
                     </table>
@@ -1656,7 +1688,12 @@
                         <tr><td><code>wind_gusts</code></td><td><code>float</code></td><td>-</td><td>Wind gusts in km/h at the reference hour.</td></tr>
                         <tr><td><code>wind_direction</code></td><td><code>int</code></td><td>-</td><td>Wind bearing in degrees at the reference hour.</td></tr>
                         <tr><td><code>reference_hour_local</code></td><td><code>string</code></td><td>-</td><td>Local reference hour in HH:MM format.</td></tr>
-                        <tr><td><code>temp_max</code></td><td><code>float</code></td><td>-</td><td>Highest forecast temperature of the analyzed day.</td></tr>
+                        <tr><td><code>temp_max</code></td><td><code>float | null</code></td><td><code>null</code></td><td>Peak temperature of the analyzed window: the full day before windowing, then the ride window.</td></tr>
+                        <tr><td><code>day_temp_max</code></td><td><code>float | null</code></td><td><code>null</code></td><td>Full-day peak temperature, retained when the forecast is windowed.</td></tr>
+                        <tr><td><code>window_temp_max</code></td><td><code>float | null</code></td><td><code>null</code></td><td>Peak temperature inside the ride window; null outside a windowed payload.</td></tr>
+                        <tr><td><code>window_temp_min</code></td><td><code>float | null</code></td><td><code>null</code></td><td>Lowest temperature inside the ride window; null outside a windowed payload.</td></tr>
+                        <tr><td><code>window_rain_total_mm</code></td><td><code>float | null</code></td><td><code>null</code></td><td>Cumulative rainfall across the ride window in millimeters.</td></tr>
+                        <tr><td><code>temperature_basis</code></td><td><code>string | null</code></td><td><code>null</code></td><td>Where temp_max came from: <code>full_day</code>, <code>ride_window</code> or <code>ride_window_unavailable</code>.</td></tr>
                         <tr><td><code>weather_code</code></td><td><code>int | null</code></td><td><code>null</code></td><td>WMO code at the reference hour.</td></tr>
                         <tr><td><code>condition</code></td><td><code>string | null</code></td><td><code>null</code></td><td>Description of the reference WMO code.</td></tr>
                         <tr><td><code>temp</code></td><td><code>float | null</code></td><td><code>null</code></td><td>Mean temperature after ride-window filtering.</td></tr>
@@ -1672,9 +1709,9 @@
                     <table>
                         <thead><tr><th>Field</th><th>Type</th><th>Default</th><th>Description</th></tr></thead>
                         <tbody>
-                        <tr><td><code>status</code></td><td><code>string</code></td><td>-</td><td>Verdict indicator: <code>[GO]</code>, <code>[WATCH]</code>, <code>[CAUTION]</code>, <code>[NOT RECOMMENDED]</code> or <code>[UNAVAILABLE]</code>.</td></tr>
-                        <tr><td><code>message</code></td><td><code>string</code></td><td>-</td><td>Human-readable assessment from the worst hourly slot of the analyzed day. Never reports "ideal conditions" when forecast data is missing.</td></tr>
-                        <tr><td><code>wind_risk_score</code></td><td><code>float | null</code></td><td><code>null</code></td><td>Wind index computed as <code>0.4 × wind + 0.6 × gusts</code> from the worst hour; above 55 the advice becomes <code>[NOT RECOMMENDED]</code>. Null when data is unavailable.</td></tr>
+                        <tr><td><code>status</code></td><td><code>string</code></td><td>-</td><td>Unbracketed weather-threshold status, not a Go/No-Go verdict: <code>CLEAR</code> (no threshold exceeded), <code>WATCH</code> (rain chance or wind above watch limits), <code>CAUTION</code> (rain amount or wind risk above caution limits), <code>NOT RECOMMENDED</code> (critical rain or wind limits exceeded), or <code>UNAVAILABLE</code> (no verified data).</td></tr>
+                        <tr><td><code>message</code></td><td><code>string</code></td><td>-</td><td>Human-readable assessment from the worst hourly slot of the analyzed day, naming the thresholds that produced the status. Never reports "ideal conditions" when forecast data is missing.</td></tr>
+                        <tr><td><code>wind_risk_score</code></td><td><code>float | null</code></td><td><code>null</code></td><td>Wind index computed as <code>0.4 × wind + 0.6 × gusts</code> from the worst hour; above 55 the advice becomes <code>NOT RECOMMENDED</code>. Null when data is unavailable.</td></tr>
                         <tr><td><code>gear_advice</code></td><td><code>string | null</code></td><td><code>null</code></td><td>Recommended clothing layers for the coldest apparent temperature. Null when data is unavailable.</td></tr>
                         <tr><td><code>condition_at_peak_risk</code></td><td><code>string | null</code></td><td><code>null</code></td><td>Descriptive WMO condition at the peak-risk hour; context only, never used to override a threshold.</td></tr>
                         </tbody>
@@ -1723,7 +1760,7 @@
                         <tr><td><code>gain_m</code></td><td><code>float</code></td><td>-</td><td>Total vertical ascent (D+) of the climb in meters.</td></tr>
                         <tr><td><code>avg_grade</code></td><td><code>float</code></td><td>-</td><td>Average gradient percentage for the entire duration of the sector.</td></tr>
                         <tr><td><code>category</code></td><td><code>string</code></td><td>-</td><td>BikeScout heuristic climb category (e.g., 'Cat 4', 'Cat 1', 'HC'). Not an official UCI race classification.</td></tr>
-                        <tr><td><code>category_system</code></td><td><code>string | null</code></td><td><code>"bikescout_heuristic"</code></td><td>Classification system used for the category.</td></tr>
+                        <tr><td><code>category_system</code></td><td><code>string | null</code></td><td><code>"bikescout.race.climb.v1"</code></td><td>Versioned BikeScout climb heuristic; distinct from terrain FIETS and not official UCI categorization.</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -1745,6 +1782,8 @@
                         <tr><td><code>est_vam</code></td><td><code>int</code></td><td>-</td><td>Vertical Ascent Meters per hour (VAM) prediction.</td></tr>
                         <tr><td><code>target_wkg</code></td><td><code>float</code></td><td>-</td><td>Required Power-to-Weight ratio (W/kg) for the baseline simulation.</td></tr>
                         <tr><td><code>weather_adjusted_wkg</code></td><td><code>float</code></td><td>-</td><td>W/kg requirement adjusted for wind resistance and air density.</td></tr>
+                        <tr><td><code>simulation_basis</code></td><td><code>string | null</code></td><td><code>null</code></td><td>Explicit label describing the coarse simulation model.</td></tr>
+                        <tr><td><code>confidence</code></td><td><code>string | null</code></td><td><code>null</code></td><td>Confidence level for the coarse climb simulation.</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -1823,9 +1862,9 @@
                         </tr>
                         </thead>
                         <tbody>
-                        <tr><td><code>verdict</code></td><td><code>string</code></td><td>-</td><td>Final tactical decision: <strong>GO</strong>, <strong>WATCH</strong>, or <strong>NO-GO</strong>.</td></tr>
+                        <tr><td><code>verdict</code></td><td><code>string</code></td><td>-</td><td>Final tactical decision: <strong>GO</strong>, <strong>CAUTION</strong>, or <strong>NO-GO</strong>.</td></tr>
                         <tr><td><code>tactical_color</code></td><td><code>string</code></td><td>-</td><td>Visual risk indicator (e.g., 'GREEN', 'YELLOW', 'RED').</td></tr>
-                        <tr><td><code>confidence_score</code></td><td><code>string</code></td><td>-</td><td>AI confidence level (0-100) in the accuracy of the prediction.</td></tr>
+                        <tr><td><code>confidence_score</code></td><td><code>string</code></td><td>-</td><td>Heuristic suitability score of the best daylight window (0-100), not a statistical confidence level: above 75 is GO, above 40 is CAUTION, otherwise NO-GO.</td></tr>
                         <tr><td><code>best_window</code></td><td><code>string</code></td><td>-</td><td>The optimal time range identified for the best possible riding conditions.</td></tr>
                         <tr><td><code>environmental_briefing</code></td><td><code>EnvironmentalBriefing</code></td><td>-</td><td>Aggregated summary of primary weather conditions.</td></tr>
                         <tr><td><code>mud_risk_impact</code></td><td><code>string</code></td><td>-</td><td>Predicted soil saturation impact on speed, safety, and trail integrity.</td></tr>
@@ -1848,6 +1887,9 @@
                         <tr><td><code>weather</code></td><td><code>list[WeatherSnapshot] | null</code></td><td><code>null</code></td><td>Hourly weather forecast snapshots for the mission duration.</td></tr>
                         <tr><td><code>mud_risk</code></td><td><code>MudRiskAnalysis | null</code></td><td><code>null</code></td><td>Technical analysis of soil saturation and trail rideability.</td></tr>
                         <tr><td><code>max_temp_detected</code></td><td><code>string</code></td><td>-</td><td>The peak temperature identified within the activity window.</td></tr>
+                        <tr><td><code>day_temp_max</code></td><td><code>string | null</code></td><td><code>null</code></td><td>Full-day peak temperature, kept separate from the window maximum.</td></tr>
+                        <tr><td><code>max_temp_basis</code></td><td><code>string | null</code></td><td><code>null</code></td><td>Basis of max_temp_detected: <code>ride_window</code>, <code>day_fallback</code> or <code>unavailable</code>.</td></tr>
+                        <tr><td><code>weather_window</code></td><td><code>dict[string, any] | null</code></td><td><code>null</code></td><td>Inclusive ride-window hours and the basis used to resolve them.</td></tr>
                         <tr><td><code>safety_advice</code></td><td><code>SafetyAdvice | null</code></td><td><code>null</code></td><td>Critical safety briefing including gear recommendations and wind risk.</td></tr>
                         </tbody>
                     </table>
@@ -2210,6 +2252,7 @@
                         <tr><td><code>elevation_uncertainty</code></td><td><code>string | null</code></td><td><code>null</code></td><td>Explanation of which elevation samples are estimates.</td></tr>
                         <tr><td><code>elevation_error</code></td><td><code>string | null</code></td><td><code>null</code></td><td>Reason why the elevation profile was omitted.</td></tr>
                         <tr><td><code>nutrition_error</code></td><td><code>string | null</code></td><td><code>null</code></td><td>Reason why the nutrition plan was omitted.</td></tr>
+                        <tr><td><code>warnings</code></td><td><code>list[object]</code></td><td><code>[]</code></td><td>Structured orchestration warnings with reason codes, sources and severity.</td></tr>
 
                         </tbody>
                     </table>

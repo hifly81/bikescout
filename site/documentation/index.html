@@ -10,7 +10,7 @@
     <link rel="canonical" href="https://hifly81.github.io/bikescout/documentation/index.html">
     <link rel="icon" type="image/svg+xml" href="../images/favicon.svg">
     <meta property="og:title" content="BikeScout | Tactical Cycling Intelligence">
-    <meta property="og:description" content="Stop guessing. Analyze soil drainage, technical grade and elevation with the first AI-powered cycling scout.">
+    <meta property="og:description" content="Stop guessing. Review route conditions, technical grade hints, elevation and ride windows before you ride.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://hifly81.github.io/bikescout/documentation/index.html">
     <meta property="og:image" content="https://hifly81.github.io/bikescout/images/preview.png">
@@ -34,13 +34,13 @@
             "@type": "SoftwareApplication",
             "name": "BikeScout",
             "alternateName": "BikeScout Tactical Intelligence",
-            "description": "Advanced AI for tactical cycling intelligence. Features predictive mud logic, S-Scale terrain grading, and real-time OSM data analysis for AI-powered route planning.",
+            "description": "Open-source cycling route planner with heuristic mud analysis, technical grade hints, weather ride windows and GPX export for MTB, gravel, road and e-bike riders.",
             "applicationCategory": "MapApplication, HealthApplication",
             "operatingSystem": "Independent",
             "downloadUrl": "https://github.com/hifly81/bikescout",
             "license": "https://www.gnu.org/licenses/agpl-3.0-standalone.html",
-            "softwareVersion": "1.8.0",
-            "keywords": "AI, cycling intelligence, predictive mud logic, S-Scale MTB, OpenStreetMap AI, tactical cycling",
+            "softwareVersion": "1.9.0",
+            "keywords": "AI, cycling intelligence, heuristic mud analysis, technical grade hints, OpenStreetMap, tactical cycling",
             "author": {
                 "@type": "Person",
                 "name": "hifly81",
@@ -53,14 +53,14 @@
                 "availability": "https://schema.org/InStock"
             },
             "featureList": [
-                "Predictive Mud Logic: AI analysis of soil and weather to predict trail conditions.",
-                "S-Scale Grading: Technical terrain classification from S0 to S5.",
-                "MCP Integration: Model Context Protocol for Claude, ChatGPT, and Cursor.",
-                "Tactical POI Discovery: Real-time identification of strategic water points and shelters.",
-                "Dynamic GPX Generation: Tailored routing based on technical skill and bike type."
+                "Mud Heuristic: 72-hour weather history with route-surface and slope proxies, reported in millimetres with low confidence.",
+                "Technical Grade Hints: OSM tags when present, otherwise confidence-scored surface and gradient inference.",
+                "MCP Integration: Typed Model Context Protocol tools for MCP-compatible clients.",
+                "Tactical POI Discovery: Route-area search for water points, shelters and other logistics.",
+                "Dynamic GPX Generation: Routed tracks exported with a tactical briefing."
             ],
             "screenshot": "https://hifly81.github.io/bikescout/images/preview.png",
-            "softwareRequirements": "Python 3.10+, MCP Client (Claude Desktop, etc.)"
+            "softwareRequirements": "Python 3.10+; ORS_API_KEY for routing and geocoding; local GGUF model for the GUI chat planner"
         }
     </script>
 
@@ -169,7 +169,6 @@
             <h4 class="text-xs font-black uppercase text-slate-500 mb-4 tracking-widest">Documentation</h4>
             <nav class="flex flex-row md:flex-col gap-3 text-sm font-bold text-slate-400 overflow-x-auto md:overflow-x-visible pb-2 md:pb-0 whitespace-nowrap md:whitespace-normal">
                 <a href="#features" class="nav-link">Understanding BikeScout</a>
-                <a href="#comparison" class="nav-link">Why BikeScout?</a>
                 <a href="#quickstart" class="nav-link text-white">Deploy and Use BikeScout</a>
 
                 <a href="#gui" class="md:pl-6 nav-link font-medium">Using the BikeScout GUI</a>
@@ -189,8 +188,8 @@
                 <div class="relative max-w-6xl mx-auto">
                     <h1 class="text-6xl md:text-8xl font-black mb-6 tracking-tighter italic uppercase text-white leading-none">Bike<span class="neon-text">Scout</span></h1>
                     <p class="text-xl md:text-2xl text-slate-400 max-w-4xl mx-auto mb-10 leading-relaxed">
-                        The AI Engine that turns raw geodata into Predictive Intel.<br>
-                        Plan with certainty and scout the terrain before you ride: analyze soil drainage, wind vectors, and technical grade before you drop in.
+
+                        BikeScout is a specialized AI engine for MTB, Road, E-Bike, and Gravel mission planning. It transforms raw map data into Tactical Intelligence, predicting terrain conditions and trail hazards.
                     </p>
                     <div class="flex flex-col md:flex-row justify-center items-center gap-6">
                         <a href="https://github.com/hifly81/bikescout" class="mono text-xs font-bold uppercase tracking-widest bg-white text-black px-8 py-4 rounded-full hover:bg-neon-text transition-all">
@@ -211,10 +210,10 @@
                         <i class="fa-solid fa-microchip neon-text"></i> What is BikeScout?
                     </h3>
                     <p class="text-slate-400 text-sm leading-relaxed mb-4">
-                        BikeScout isn't just a map tool; it's a <strong>Tactical Intelligence Engine</strong>. It transforms static geographical data (OSM) into actionable insights by simulating real-world physics, weather history, and technical terrain difficulty.
+                        BikeScout isn't just a map tool; it's a <strong>Tactical Intelligence Engine</strong>. It combines OpenStreetMap-derived routing data, weather history and elevation with transparent, explicitly labelled heuristics.
                     </p>
                     <p class="text-slate-400 text-sm leading-relaxed">
-                        Whether you are planning a gravel expedition or an E-MTB mission, BikeScout calculates the "hidden variables" that generic navigators ignore.
+                        Whether you are planning a gravel expedition or an E-MTB mission, BikeScout surfaces the trade-offs that generic navigators ignore, with provenance and confidence on the estimates.
                     </p>
                 </div>
 
@@ -235,9 +234,9 @@
                     </h3>
                     <p class="text-xs text-slate-500 mb-4 italic">Bridging the gap between maps and reality.</p>
                     <ul class="list-none text-slate-400 text-sm space-y-3">
-                        <li><strong class="text-slate-200">Trail Discovery:</strong> AI-driven extraction of trail names and surface types via Overpass API.</li>
-                        <li><strong class="text-slate-200">S-Scale Grading:</strong> Technical classification of trails from S0 (easy) to S5 (extreme).</li>
-                        <li><strong class="text-slate-200">Surface Matrix:</strong> Provides a precise percentage breakdown of asphalt vs. gravel vs. singletrack.</li>
+                        <li><strong class="text-slate-200">Trail Context:</strong> ORS surface and waytype extras plus OSM tags, with POI lookups around the route.</li>
+                        <li><strong class="text-slate-200">Technical Grade Hints:</strong> OSM tags when present; otherwise a confidence-scored surface/gradient hint from S0 up to S4+.</li>
+                        <li><strong class="text-slate-200">Surface Matrix:</strong> Share of ORS surface categories along the selected route.</li>
                     </ul>
                 </div>
 
@@ -248,9 +247,9 @@
                     </h3>
                     <p class="text-xs text-slate-500 mb-4 italic">Predicting the unpredictable.</p>
                     <ul class="list-none text-slate-400 text-sm space-y-3">
-                        <li><strong class="text-slate-200">TAEL™ Logic:</strong> Terrain-Aware Evaporation Lag to predict "Shadow-Lock" (mud that never dries).</li>
-                        <li><strong class="text-slate-200">Mud Risk Score:</strong> Analysis based on soil drainage and the last 72h of precipitation.</li>
-                        <li><strong class="text-slate-200">Ride Window:</strong> AI suggests the optimal start time based on heat, wind, and light.</li>
+                        <li><strong class="text-slate-200">TAEL Heuristic:</strong> A 72-hour reservoir model using weather history and route-surface/slope proxies; uncalibrated and reported with low confidence.</li>
+                        <li><strong class="text-slate-200">Mud Analysis:</strong> Moisture in millimetres with Low/Medium/High/Extreme labels, traction and trail-damage context.</li>
+                        <li><strong class="text-slate-200">Ride Window:</strong> Filters the hourly forecast to the requested hours and rebuilds the weather verdict for that window.</li>
                     </ul>
                 </div>
 
@@ -261,9 +260,9 @@
                     </h3>
                     <p class="text-xs text-slate-500 mb-4 italic">Precision routing for AI agents.</p>
                     <ul class="list-none text-slate-400 text-sm space-y-3">
-                        <li><strong class="text-slate-200">Wall-Sense:</strong> Automatic detection of gradients >10% with localized waypoint alerts.</li>
-                        <li><strong class="text-slate-200">UCI Climb Categorization:</strong> Classifies ascents from Cat 4 to the brutal Hors Catégorie.</li>
-                        <li><strong class="text-slate-200">Noise-Free GPX:</strong> Generates clean, tactical GPX files optimized for GPS devices.</li>
+                        <li><strong class="text-slate-200">Gradient Highlights:</strong> Steep sections are flagged from the route elevation profile.</li>
+                        <li><strong class="text-slate-200">Climb Categories:</strong> FIETS-style planning categories (HC, Cat 1–4); not official UCI classifications.</li>
+                        <li><strong class="text-slate-200">GPX Export:</strong> Generates routable track files with tactical briefing metadata.</li>
                     </ul>
                 </div>
 
@@ -274,9 +273,9 @@
                     </h3>
                     <p class="text-xs text-slate-500 mb-4 italic">Energy management for man and machine.</p>
                     <ul class="list-none text-slate-400 text-sm space-y-3">
-                        <li><strong class="text-slate-200">E-MTB Wh Modeling:</strong> Precise battery drain estimation based on rider weight and assist mode.</li>
-                        <li><strong class="text-slate-200">VAM Analysis:</strong> Calculates required W/kg to maintain specific climbing speeds.</li>
-                        <li><strong class="text-slate-200">Strategic POIs:</strong> Scans a 5km radius for water points, repair kits, and shelters.</li>
+                        <li><strong class="text-slate-200">E-MTB Wh Estimate:</strong> Coarse battery projection with explicit rider, bike and assist assumptions.</li>
+                        <li><strong class="text-slate-200">Race Analysis:</strong> Climb scores and bounded simulation labels for coarse effort comparisons.</li>
+                        <li><strong class="text-slate-200">Strategic POIs:</strong> Queries ORS categories such as drinking water and shelters around the route.</li>
                     </ul>
                 </div>
             </div>
@@ -284,92 +283,6 @@
 
             <div><p>&nbsp;</p></div>
 
-                <div id="comparison" class="mb-12">
-                    <h2 class="text-3xl font-bold text-white mb-6 border-b border-slate-700 pb-2">Why BikeScout?</h2>
-                    <p class="text-slate-400 mb-6 text-lg">Standard navigation tools like Google Maps or Komoot are designed for simple "lines on a map." <strong>BikeScout</strong> is built for <strong>Mission Planning</strong>, bridging the gap between raw data and technical reality.</p>
-
-                    <div class="overflow-x-auto">
-                        <table>
-                            <thead>
-                            <tr>
-                                <th>Feature</th>
-                                <th>Generic Navigators</th>
-                                <th>BikeScout Tactical AI</th>
-                            </tr>
-                            </thead>
-                            <tbody>
-                            <tr>
-                                <td><strong>Elevation Accuracy</strong></td>
-                                <td>Raw & Inflated</td>
-                                <td class="text-[#bef264] font-bold">Filtered & Realistic (SMA)</td>
-                            </tr>
-                            <tr>
-                                <td><strong>Surface Analysis</strong></td>
-                                <td>Basic (Paved/Dirt)</td>
-                                <td class="text-[#bef264] font-bold">Technical (S-Scale/Tracktype)</td>
-                            </tr>
-                            <tr>
-                                <td><strong>Effort Calculation</strong></td>
-                                <td>Time-based average</td>
-                                <td class="text-[#bef264] font-bold">Physics-based (Weight/Friction)</td>
-                            </tr>
-                            <tr>
-                                <td><strong>Condition Prediction</strong></td>
-                                <td>Future Weather only</td>
-                                <td class="text-[#bef264] font-bold">Mud Risk (72h Rain + Soil Memory)</td>
-                            </tr>
-                            <tr>
-                                <td><strong>Climb Categorization</strong></td>
-                                <td>None</td>
-                                <td class="text-[#bef264] font-bold">UCI-Standard (Cat 4 to HC)</td>
-                            </tr>
-                            <tr>
-                                <td><strong>Logistics</strong></td>
-                                <td>Sponsored / Restaurants</td>
-                                <td class="text-[#bef264] font-bold">Tactical (Water/Repair/Shelter)</td>
-                            </tr>
-                            <tr>
-                                <td><strong>AI Integration</strong></td>
-                                <td>Manual / External</td>
-                                <td class="text-[#bef264] font-bold">Native MCP Tooling</td>
-                            </tr>
-                            </tbody>
-                        </table>
-                    </div>
-                    <div class="overflow-x-auto mb-10">
-                        <table class="w-full text-left border-collapse bg-slate-900 rounded-lg overflow-hidden">
-                            <thead>
-                            <tr class="bg-slate-800 text-slate-200">
-                                <th class="p-4">Platform</th>
-                                <th class="p-4">Focus</th>
-                                <th class="p-4 text-[#bef264]">Why BikeScout Wins</th>
-                            </tr>
-                            </thead>
-                            <tbody class="text-slate-300 divide-y divide-slate-700">
-                            <tr>
-                                <td class="p-4 font-bold">Komoot</td>
-                                <td class="p-4">Discovery & Planning</td>
-                                <td class="p-4 italic">We add <strong>live environmental risk-context</strong>.</td>
-                            </tr>
-                            <tr>
-                                <td class="p-4 font-bold">Strava</td>
-                                <td class="p-4">Social & History</td>
-                                <td class="p-4 italic">We focus on <strong>predictive safety</strong>, not just past performance.</td>
-                            </tr>
-                            <tr>
-                                <td class="p-4 font-bold">Trailforks</td>
-                                <td class="p-4">Trail Ecosystem</td>
-                                <td class="p-4 italic">We provide a <strong>personalized intelligence layer</strong> for your setup.</td>
-                            </tr>
-                            <tr>
-                                <td class="p-4 font-bold">Generic AI</td>
-                                <td class="p-4">Broad Reasoning</td>
-                                <td class="p-4 italic">We are a <strong>precision cycling engine</strong> with real-time telemetry.</td>
-                            </tr>
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
 
 
         <div id="quickstart" class="mb-12">
@@ -414,13 +327,13 @@
 
                         <ul style="list-style-type: none; padding: 0; margin-bottom: 2rem;">
                             <li style="margin-bottom: 0.75rem;">
-                                <strong style="color: #3b82f6;">• On-Device Intelligence:</strong> Runs fully local LLMs (like Llama 3.1) via <code>llama-cpp-python</code>, ensuring your mission data stays private and functions without an internet connection.
+                                <strong style="color: #3b82f6;">• Local Chat Model:</strong> Supported GGUF models run locally via <code>llama-cpp-python</code>; routing, weather and map data still require network access.
                             </li>
                             <li style="margin-bottom: 0.75rem;">
                                 <strong style="color: #3b82f6;">• Tactical Visualizations:</strong> Automatically renders high-resolution maps, elevation profiles, and weather trend charts directly within the conversation.
                             </li>
                             <li style="margin-bottom: 0.75rem;">
-                                <strong style="color: #3b82f6;">• Modular Intelligence:</strong> Orchestrates diverse data sources including geospatial engines, <strong>TAEL© Mud Risk</strong> predictive soil analysis, and <strong>Strategic Nutrition</strong> fueling targets.
+                                <strong style="color: #3b82f6;">• Modular Tooling:</strong> Combines geospatial services, the <strong>TAEL mud heuristic</strong>, ride-window weather filtering and <strong>Strategic Nutrition</strong> estimates.
                             </li>
                             <li style="margin-bottom: 0.75rem;">
                                 <strong style="color: #3b82f6;">• Dynamic Briefings:</strong> Generates structured briefings with downloadable GPX files, mechanical setup advice (tire pressure), and safety warnings.
@@ -437,35 +350,24 @@
                                 <li style="margin-bottom: 1.5rem;">
                                     Clone the repository:
                                     <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
-                                        <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="gui-clone">git clone git@github.com:hifly81/bikescout.git</code></pre>
+                                        <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="gui-clone">git clone https://github.com/hifly81/bikescout.git</code></pre>
                                         <button onclick="copyToClipboard('gui-clone', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
                                     </div>
                                 </li>
                                 <li style="margin-bottom: 1.5rem;">
-                                    Create a Python virtual environment:
+                                    Install the project and its runtime dependencies from the checkout:
                                     <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
-                                        <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="gui-env">python3 -m venv venv</code></pre>
+                                        <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="gui-env">uv sync</code></pre>
                                         <button onclick="copyToClipboard('gui-env', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
                                     </div>
-                                </li>
-                                <li style="margin-bottom: 1.5rem;">
-                                    Activate the Python virtual environment:
-                                    <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
-                                        <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="gui-activate">source venv/bin/activate</code></pre>
-                                        <button onclick="copyToClipboard('gui-activate', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
-                                    </div>
-                                </li>
-                                <li style="margin-bottom: 1.5rem;">
-                                    Install the BikeScout package:
-                                    <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
-                                        <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="code-install">pip install bikescout</code></pre>
-                                        <button onclick="copyToClipboard('code-install', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
-                                    </div>
+                                    <p style="font-size: 0.8rem; color: #64748b; margin-top: 0.5rem;">
+                                        <code>pip install bikescout</code> is available from PyPI for package-only use; the site, agent skills and Docker files require the source checkout. The <code>test</code> and <code>dev</code> extras are only needed for the checks in Debugging and Testing.
+                                    </p>
                                 </li>
                                 <li style="margin-bottom: 1.5rem;">
                                     Launch the GUI: Run the following command from your terminal:
                                     <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
-                                        <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="gui-run">streamlit run src/bikescout/app.py</code></pre>
+                                        <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="gui-run">uv run streamlit run src/bikescout/app.py</code></pre>
                                         <button onclick="copyToClipboard('gui-run', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
                                     </div>
                                     <p style="font-size: 0.8rem; color: #64748b; margin-top: 0.5rem;">
@@ -474,11 +376,11 @@
                                     </p>
                                 </li>
                                 <li style="margin-bottom: 1.5rem;">
-                                    Configure OpenRouteService API Key:Navigate to the <strong>Configuration</strong> section in the left sidebar and enter your <code>ORS_API_KEY</code>.
+                                    Configure the OpenRouteService key: open <strong>Routing &amp; API</strong> in the left sidebar and enter your <code>ORS_API_KEY</code>. Keep the real key in a local, untracked <code>.env</code> or sidebar field; do not commit it.
                                 </li>
                                 <li style="margin-bottom: 1.5rem;">
-                                    Download LLM Engine: Select and download a supported model.
-                                    <p style="font-size: 0.8rem; font-style: italic; color: #64748b; margin-top: 0.25rem;">Note: Ensure you have approx. 5GB - 8GB of free disk space.</p>
+                                    Download a local chat model (optional): choose <code>Qwen3.5-9B</code>, <code>Ministral-3-8B-Instruct-2512</code>, <code>Qwen2.5-7B-Instruct</code> or a custom GGUF from the model picker.
+                                    <p style="font-size: 0.8rem; font-style: italic; color: #64748b; margin-top: 0.25rem;">Note: the built-in GGUF files are about 5–7 GB. Routing, weather and map data still need network access.</p>
                                 </li>
                                 <li style="margin-bottom: 0;">
                                     <strong>Use the GUI:</strong> Once the download is complete, enter your parameters into the chat text area.
@@ -504,6 +406,12 @@
                                 "Find a route of approximately 52 km, even more or less, nearby Moab, USA. I'm riding a 29-inch wheel bike. Add amenities and go no go report."
                             </p>
                         </div>
+                        <div style="background-color: rgba(30, 41, 59, 0.5); padding: 1rem; border-radius: 0.5rem; border: 1px dotted #475569; margin-top: 1.5rem;">
+                            <p style="font-size: 0.7rem; font-weight: bold; color: #64748b; text-transform: uppercase; margin-bottom: 0.5rem;">Ride Window Example:</p>
+                            <p style="font-size: 0.9rem; color: #93c5fd; font-style: italic; margin: 0;">
+                                "Plan a 25 km gravel loop near Albano Laziale for tomorrow. Use a ride window from 08:00 to 12:00 and include weather, mud analysis, and a GPX file."
+                            </p>
+                        </div>
                     </div>
                 </div>
 
@@ -524,30 +432,19 @@
                         <li style="margin-bottom: 1.5rem;">
                             Clone the repository:
                             <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
-                                <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="mcp-clone">git clone git@github.com:hifly81/bikescout.git</code></pre>
+                                <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="mcp-clone">git clone https://github.com/hifly81/bikescout.git</code></pre>
                                 <button onclick="copyToClipboard('mcp-clone', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
                             </div>
                         </li>
                         <li style="margin-bottom: 1.5rem;">
-                            Create a Python virtual environment:
+                            Install the project and its runtime dependencies from the checkout (this also installs the <code>bikescout</code> command used below):
                             <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
-                                <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="mcp-venv">python3 -m venv venv</code></pre>
+                                <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="mcp-venv">uv sync</code></pre>
                                 <button onclick="copyToClipboard('mcp-venv', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
                             </div>
-                        </li>
-                        <li style="margin-bottom: 1.5rem;">
-                            Activate the Python virtual environment:
-                            <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
-                                <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="mcp-venv-act">source venv/bin/activate/code</code></pre>
-                                <button onclick="copyToClipboard('mcp-venv-act', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
-                            </div>
-                        </li>
-                        <li style="margin-bottom: 1.5rem;">
-                            Install the BikeScout package:
-                            <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
-                                <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="mcp-pip">pip install bikescout</code></pre>
-                                <button onclick="copyToClipboard('mcp-pip', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
-                            </div>
+                            <p style="font-size: 0.8rem; color: #64748b; margin-top: 0.5rem;">
+                                <code>pip install bikescout</code> is sufficient for package-only MCP use; the committed agent configs launch <code>uv run bikescout</code>. The <code>test</code> and <code>dev</code> extras are only needed for the checks in Debugging and Testing.
+                            </p>
                         </li>
                     </ol>
 
@@ -575,30 +472,20 @@
 
 
                     <div class="code-block">
-
-
-
                             <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
-                                <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="mcp-conf"><pre>
-{
+                                <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="mcp-conf">{
   "mcpServers": {
     "bikescout": {
-      "command": "PATH/TO/YOUR/PYTHON_VENV",
-      "args": ["-u", "-m", "bikescout.mcp_server"],
-      "env": {
-        "PYTHONPATH": "PATH/TO/SRC",
-        "ORS_API_KEY": "YOUR_KEY"
-      }
+      "command": "uv",
+      "args": ["run", "bikescout"]
     }
   }
-}
-</pre></code></pre>
+}</code></pre>
                                 <button onclick="copyToClipboard('mcp-conf', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
                             </div>
-
-
-
-
+                        <p style="font-size: 0.85rem; color: #94a3b8; margin-top: 0.75rem;">
+                            This matches the committed client configs; Codex uses the equivalent TOML form in <code>.codex/config.toml</code>. Keep <code>ORS_API_KEY</code> in a local, untracked <code>.env</code> next to the checkout — never in a client config.
+                        </p>
                     </div>
                 </div>
             </div>
@@ -624,7 +511,7 @@
                         <li style="margin-bottom: 1.5rem;">
                             Clone the repository:
                             <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
-                                <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="mcp-skill-clone">git clone git@github.com:hifly81/bikescout.git<</code></pre>
+                                <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="mcp-skill-clone">git clone https://github.com/hifly81/bikescout.git</code></pre>
                                 <button onclick="copyToClipboard('mcp-skill-clone', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
                             </div>
                         </li>
@@ -655,8 +542,11 @@
                         <ul class="text-sm text-slate-300 space-y-1">
                             <li>• <strong>Docker Desktop:</strong> <a href="https://www.docker.com/products/docker-desktop/" class="underline text-blue-400">Download here</a></li>
                             <li>• <strong>OpenRouteService Key:</strong> <a href="https://openrouteservice.org/" class="underline text-blue-400">Sign up</a> for trail data</li>
-                            <li>• <strong>LLM Key:</strong> OpenAI or Anthropic API Key</li>
+                            <li>• <strong>LLM Key:</strong> OpenAI API key for the bundled OpenClaw service</li>
                         </ul>
+                        <p style="font-size: 0.85rem; color: #fca5a5; margin-top: 0.75rem;">
+                            Known limitation: <code>docker-compose.yml</code> points OpenClaw at <code>bikescout:8000</code>, but the server image defaults to stdio and the compose file publishes no port. Set <code>BIKESCOUT_TRANSPORT=sse</code> and <code>BIKESCOUT_PORT=8000</code> and map port 8000 before relying on this stack. <code>.env.example</code> ships only <code>ORS_API_KEY</code>; add <code>OPENAI_API_KEY</code> locally and never commit it.
+                        </p>
                     </div>
 
                     <ol class="list-decimal list-inside text-slate-300 text-sm mb-4 space-y-4">
@@ -702,6 +592,9 @@
                             <li>• <strong>Docker Desktop:</strong> <a href="https://www.docker.com/products/docker-desktop/" class="underline text-blue-400">Download here</a></li>
                             <li>• <strong>OpenRouteService Key:</strong> <a href="https://openrouteservice.org/" class="underline text-blue-400">Sign up</a> for trail data</li>
                         </ul>
+                        <p style="font-size: 0.85rem; color: #fca5a5; margin-top: 0.75rem;">
+                            Known limitations in the bundled compose file: <code>mcpo</code> mounts <code>./cursor/mcp.json</code> while the repository keeps the config at <code>.cursor/mcp.json</code>, and <code>WEBUI_SECRET_KEY</code> is hardcoded. Adjust both for your environment before relying on this stack.
+                        </p>
                     </div>
                     <ol class="list-decimal list-inside text-slate-300 text-sm mb-4 space-y-4">
                         <li>Download the repository as a ZIP and extract it.</li>
@@ -720,7 +613,7 @@
                             </div>
                         </li>
                         <li style="margin-bottom: 1.5rem;">
-                            Download a LLM model for Ollama, example llama3.1:8b:
+                            Download an Ollama model for Open WebUI, example llama3.1:8b (this is an Ollama model, not part of BikeScout's built-in GGUF catalog):
                             <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
                                 <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="mcp-ollama-pull">docker exec -it ollama ollama pull llama3.1:8b</code></pre>
                                 <button onclick="copyToClipboard('mcp-ollama-pull', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
@@ -784,14 +677,32 @@
 
 
                     <div id="debug" class="mb-12">
-                        <h2 class="text-3xl font-bold text-white mb-6 border-b border-slate-700 pb-2">Debugging and Testing</h2>
-                <p class="text-slate-400 mb-6">You can test BikeScout using the <a href="https://github.com/modelcontextprotocol/inspector">MCP Inspector</a>, a web-based tool for testing MCP servers.
-                    To launch the inspector and interact with the tools manually, run the following command from the root directory:
+                        <h2 class="text-3xl font-bold text-white mb-6 border-b border-slate-700 pb-2">Debugging and Testing for Contributors</h2>
+                        <p class="text-slate-400 mb-6">
+                            Use this setup to verify a contribution locally before opening a pull request. Install the contributor extras, enable the git hook, then use the <a href="https://github.com/modelcontextprotocol/inspector">MCP Inspector</a> for manual tool checks or run the offline test suite. Keep keys in a local, untracked <code>.env</code>.
+                        </p>
 
                         <div style="background-color: #1e293b; padding: 1.5rem; border-radius: 0.5rem; border: 1px solid #334155;">
                         <ol style="list-style-type: decimal; padding-left: 1.25rem; color: #e2e8f0;">
                         <li style="margin-bottom: 1.5rem;">
-                            SET ORS_API_KEY as environment variable:
+                            Install the contributor dependencies from the checkout:
+                            <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
+                                <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="debug-install">uv sync --extra test --extra dev</code></pre>
+                                <button onclick="copyToClipboard('debug-install', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
+                            </div>
+                            <p style="font-size: 0.8rem; color: #64748b; margin-top: 0.5rem;">
+                                Add <code>--extra observability</code> to this command if you want to trace the Chat Planner with Langfuse; see the configuration step below.
+                            </p>
+                        </li>
+                        <li style="margin-bottom: 1.5rem;">
+                            Install the pre-commit hooks:
+                            <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
+                                <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="debug-lefthook">uv run lefthook install</code></pre>
+                                <button onclick="copyToClipboard('debug-lefthook', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
+                            </div>
+                        </li>
+                        <li style="margin-bottom: 1.5rem;">
+                            Put <code>ORS_API_KEY</code> in a local <code>.env</code> (or export it for this shell):
                             <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
                                 <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="debug-ors">export ORS_API_KEY=YOUR_KEY</code></pre>
                                 <button onclick="copyToClipboard('debug-ors', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
@@ -801,7 +712,7 @@
                             <li style="margin-bottom: 1.5rem;">
                                 Launch MCP Inspector:
                                 <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
-                                    <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="debug-insp">PYTHONPATH=./src npx @modelcontextprotocol/inspector ./venv/bin/python3 -m bikescout.mcp_server</code></pre>
+                                    <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="debug-insp">npx @modelcontextprotocol/inspector uv run bikescout</code></pre>
                                     <button onclick="copyToClipboard('debug-insp', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
                                 </div>
 
@@ -810,7 +721,34 @@
                     </div>
 
                         <div id="debug3" class="mb-12">
+                            <h3 class="text-xl font-semibold text-slate-200 mb-4 flex items-center">
+                                Optional Langfuse Tracing
+                            </h3>
+                            <p class="text-slate-400 mb-4">
+                                Contributors can trace Chat Planner runs to debug argument parsing and tool orchestration. Install the extra and configure a local, untracked <code>.env</code>:
+                            </p>
+                            <div style="background-color: #1e293b; padding: 1.5rem; border-radius: 0.5rem; border: 1px solid #334155;">
+                                <ol style="list-style-type: decimal; padding-left: 1.25rem; color: #e2e8f0;">
+                                    <li style="margin-bottom: 1.5rem;">
+                                        Install the observability extra:
+                                        <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
+                                            <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="debug-langfuse-extra">uv sync --extra observability</code></pre>
+                                            <button onclick="copyToClipboard('debug-langfuse-extra', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
+                                        </div>
+                                    </li>
+                                    <li style="margin-bottom: 0;">
+                                        Set the tracing variables in <code>.env</code>; use <code>BIKESCOUT_LANGFUSE_ENABLED=0</code> to disable tracing. Without the extra or both keys, tracing is a no-op.
+                                        <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
+                                            <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="debug-langfuse-env">LANGFUSE_PUBLIC_KEY=pk-lf-...
+LANGFUSE_SECRET_KEY=sk-lf-...
+LANGFUSE_BASE_URL=https://cloud.langfuse.com
+BIKESCOUT_LANGFUSE_ENABLED=1</code></pre>
+                                            <button onclick="copyToClipboard('debug-langfuse-env', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
+                                        </div>
+                                    </li>
+                                </ol>
                             </div>
+                        </div>
 
 
                         <div id="debug2" class="mb-12">
@@ -824,39 +762,37 @@
                             <div style="background-color: #1e293b; padding: 1.5rem; border-radius: 0.5rem; border: 1px solid #334155;">
                                 <ol style="list-style-type: decimal; padding-left: 1.25rem; color: #e2e8f0;">
                                     <li style="margin-bottom: 1.5rem;">
-                                        Create a Python virtual environment:
+                                        Install the development and test dependencies with uv:
                                         <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
-                                            <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="test-gui-env">python3 -m venv venv</code></pre>
-                                            <button onclick="copyToClipboard('test-gui-env', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
-                                        </div>
-                                    </li>
-                                    <li style="margin-bottom: 1.5rem;">
-                                        Activate the Python virtual environment:
-                                        <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
-                                            <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="test-gui-activate">source venv/bin/activate</code></pre>
-                                            <button onclick="copyToClipboard('test-gui-activate', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
-                                        </div>
-                                    </li>
-                                    <li style="margin-bottom: 1.5rem;">
-                                        Install the BikeScout package, including pytest:
-                                        <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
-                                            <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="test-code-install">pip install bikescout && pip install -e ".[test]"</code></pre>
+                                            <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="test-code-install">uv sync --extra test --extra dev</code></pre>
                                             <button onclick="copyToClipboard('test-code-install', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
                                         </div>
                                     </li>
                                     <li style="margin-bottom: 1.5rem;">
                                         Run all tests:
                                         <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
-                                            <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="test-run">python -m pytest</code></pre>
+                                            <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="test-run">uv run pytest</code></pre>
                                             <button onclick="copyToClipboard('test-run', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
                                         </div>
                                     </li>
                                     <li style="margin-bottom: 1.5rem;">
-                                        Run with Coverage Report:
+                                        Run with the project coverage gate:
                                         <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
-                                            <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="test-run-coverage">python -m pytest --cov=src/bikescout --cov-report=term-missing</code></pre>
+                                            <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="test-run-coverage">uv run pytest --cov=src/bikescout --cov-fail-under=80</code></pre>
                                             <button onclick="copyToClipboard('test-run-coverage', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
                                         </div>
+                                    </li>
+                                    <li style="margin-bottom: 1.5rem;">
+                                        Run lint, format and type checks on Python changes:
+                                        <div style="position: relative; background-color: #0f172a; padding: 0.75rem; border-radius: 0.25rem; margin-top: 0.5rem; border: 1px solid #1e293b;">
+                                            <pre style="margin: 0; color: #60a5fa; font-family: 'Fira Code', monospace; font-size: 0.9rem;"><code id="test-quality-gates">uv run ruff check --fix src/bikescout
+uv run ruff format src/bikescout
+uv run pyright</code></pre>
+                                            <button onclick="copyToClipboard('test-quality-gates', this)" style="position: absolute; right: 8px; top: 8px; background: #1e293b; border: 1px solid #334155; color: #94a3b8; font-size: 0.7rem; padding: 2px 8px; border-radius: 4px; cursor: pointer; transition: all 0.2s;">Copy</button>
+                                        </div>
+                                        <p style="font-size: 0.8rem; color: #64748b; margin-top: 0.5rem;">
+                                            Lefthook runs these gates on staged <code>src/**/*.py</code> files. No <code>--no-verify</code> and no push.
+                                        </p>
                                     </li>
 
                                 </ol>
@@ -873,8 +809,8 @@
     </div>
 
     <div class="mb-4">
-        Licensed under <a href="https://github.com/hifly81/bikescout/blob/main/LICENSE" class="text-slate-400 hover:text-white transition-colors">AGPL-3.0</a> //
-        Data by <span class="text-slate-500">OSM - ORS - Open-Meteo</span>
+        Licensed under <a href="https://github.com/hifly81/bikescout/blob/main/LICENSE" class="text-slate-400 hover:text-white transition-colors">AGPL-3.0-only</a> //
+        Data by <span class="text-slate-500">OSM - ORS/HeiGIT - Nominatim - Open-Meteo</span>
     </div>
 
     <div class="max-w-2xl mx-auto opacity-50">

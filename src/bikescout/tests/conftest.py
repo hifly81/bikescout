@@ -19,6 +19,13 @@ from __future__ import annotations
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _disable_langfuse(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """Keep the test suite offline and away from the real ride log."""
+    monkeypatch.setenv("BIKESCOUT_LANGFUSE_ENABLED", "0")
+    monkeypatch.setenv("BIKESCOUT_RIDE_LOG_PATH", str(tmp_path / "ride_log.sqlite"))
+
+
 @pytest.fixture
 def surface_map():
     return {"1": "Asphalt", "2": "Gravel", "3": "Grass", "4": "Muddy", "5": "Stony", "6": "None"}

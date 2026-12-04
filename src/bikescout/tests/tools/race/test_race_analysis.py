@@ -19,9 +19,20 @@ from __future__ import annotations
 from io import StringIO
 from pathlib import Path
 
+import pytest
 import requests
 
 import bikescout.tools.race.analysis as analysis_module
+from bikescout.tools.terrain_models import (
+    DIVERGENCE_NOTE,
+    RACE_ALGORITHM_ID,
+    RACE_PERFORMANCE_ID,
+    SCOUT_DIFFICULTY_ID,
+    TERRAIN_ALGORITHM_ID,
+    fiets_index,
+    race_climb_score,
+    vam_m_per_h,
+)
 from bikescout.tools.race.analysis import (
     RaceAnalysisConfig,
     RaceAnalysisService,
@@ -742,3 +753,69 @@ def test_generate_pdf_report_does_not_delete_unrelated_climb_files(tmp_path, mon
 
     assert Path(result).exists()
     assert climb_file.exists()
+
+
+def test_finalize_climb_data_uses_explicit_index_with_duplicate_segments():
+    climbs: list[dict] = []
+    climb = {"dist": 2000, "ele_start": 100, "ele_end": 300, "grade": 10.0}
+    duplicate = dict(climb)
+    all_segments = [
+        {"dist": 1000, "ele_start": 0, "ele_end": 0, "grade": 0.0},
+        duplicate,
+        duplicate,
+        climb,
+    ]
+
+    _finalize_climb_data([climb], all_segments, climbs, start_index=3)
+
+    assert len(climbs) == 1
+    assert climbs[0]["km_start"] == pytest.approx(5.0)
+    assert climbs[0]["category_system"] == RACE_ALGORITHM_ID
+
+
+def test_detect_uci_climbs_labels_versioned_heuristic():
+    segments = [
+        {"dist": 2000, "grade": 8.0, "ele_start": 100, "ele_end": 260},
+        {"dist": 2000, "grade": 8.0, "ele_start": 260, "ele_end": 420},
+    ]
+
+    climbs = _detect_uci_climbs(segments)
+
+    assert climbs
+    assert all(climb["category_system"] == RACE_ALGORITHM_ID for climb in climbs)
+
+
+def test_performance_simulation_is_labeled_as_coarse():
+    climbs = [
+        {
+            "km_start": 10.0,
+            "dist_km": 5.0,
+            "gain_m": 400.0,
+            "avg_grade": 8.0,
+            "category": "Cat 1",
+        }
+    ]
+
+    result = _calculate_performance(climbs, 75.0, 8.0, 1.2, 30.0, 20.0)
+
+    assert result[0]["simulation_basis"].startswith("Coarse steady-power")
+    assert result[0]["confidence"] == "low"
+
+
+def test_shared_terrain_primitives_guard_invalid_inputs():
+    assert fiets_index(500.0, 0.0, 1500.0) == 0.0
+    assert race_climb_score(400.0, 8.0) == pytest.approx(320.0)
+    assert vam_m_per_h(600.0, 0.0) == 0
+    assert vam_m_per_h(600.0, 1.5) == 400
+
+
+def test_divergence_identifiers_are_distinct_and_documented():
+    identifiers = {
+        TERRAIN_ALGORITHM_ID,
+        SCOUT_DIFFICULTY_ID,
+        RACE_ALGORITHM_ID,
+        RACE_PERFORMANCE_ID,
+    }
+
+    assert len(identifiers) == 4
+    assert "not interchangeable" in DIVERGENCE_NOTE

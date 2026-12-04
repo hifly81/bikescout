@@ -23,6 +23,8 @@ from typing import Any
 
 import numpy as np
 
+from bikescout.tools.terrain_models import fiets_index as compute_fiets_index
+
 
 @dataclass(frozen=True)
 class TerrainConfig:
@@ -497,7 +499,7 @@ class TerrainService:
                 continue
 
             summit_elevation = float(elevations[raw_end])
-            fiets_index = gain**2 / (length * 10.0) + max(0.0, (summit_elevation - 1000.0) / 1000.0)
+            climb_index = compute_fiets_index(gain, length, summit_elevation)
             climbs.append(
                 {
                     "start_index": raw_start,
@@ -507,8 +509,8 @@ class TerrainService:
                     "avg_gradient": round(avg_gradient, 1),
                     "max_gradient": _segment_gradient(elevations, cumulative, raw_start, raw_end),
                     "summit_elevation_m": round(summit_elevation, 1),
-                    "fiets_index": round(fiets_index, 2),
-                    "category": _fiets_category(fiets_index),
+                    "fiets_index": round(climb_index, 2),
+                    "category": _fiets_category(climb_index),
                 }
             )
             if length >= CLIMB_PROFILE_MIN_LENGTH_M:

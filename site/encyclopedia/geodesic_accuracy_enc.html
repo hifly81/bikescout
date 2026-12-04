@@ -3,14 +3,14 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Geodesic Accuracy in GPX Analysis | Distance, Elevation and Route Precision </title>
-    <meta name="description" content="Discover how BikeScout improves GPX accuracy using geodesic calculations, elevation correction, and distance precision for cycling route analysis and terrain intelligence.">
+    <title>Distance and Gradient Accuracy in GPX Analysis</title>
+    <meta name="description" content="See how BikeScout recomputes route distances with Haversine great-circle math on a mean spherical radius and derives filtered gradients from processed elevation data.">
     <meta name="keywords" content="AI, Model Context Protocol, MTB Intelligence, Gravel Scouting, Cycling Geodata, Mud Prediction, Trail Analysis">
     <meta name="robots" content="index, follow">
     <link rel="canonical" href="https://hifly81.github.io/bikescout/encyclopedia/geodesic_accuracy_enc.html">
     <link rel="icon" type="image/svg+xml" href="../images/favicon.svg">
     <meta property="og:title" content="BikeScout | Tactical Cycling Intelligence">
-    <meta property="og:description" content="Stop guessing. Analyze soil drainage, technical grade and elevation with the first AI-powered cycling scout.">
+    <meta property="og:description" content="Stop guessing. Review route conditions, technical grade hints, elevation and ride windows before you ride.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://hifly81.github.io/bikescout/encyclopedia/geodesic_accuracy_enc.html">
     <meta property="og:image" content="https://hifly81.github.io/bikescout/images/preview.png">
@@ -30,13 +30,13 @@
   "@type": "SoftwareApplication",
   "name": "BikeScout",
   "alternateName": "BikeScout Tactical Intelligence",
-  "description": "Advanced AI for tactical cycling intelligence. Features predictive mud logic, S-Scale terrain grading, and real-time OSM data analysis for AI-powered route planning.",
+  "description": "Open-source cycling route planner with heuristic mud analysis, technical grade hints, weather ride windows and GPX export for MTB, gravel, road and e-bike riders.",
   "applicationCategory": "MapApplication, HealthApplication",
   "operatingSystem": "Independent",
   "downloadUrl": "https://github.com/hifly81/bikescout",
   "license": "https://www.gnu.org/licenses/agpl-3.0-standalone.html",
-  "softwareVersion": "1.8.0",
-  "keywords": "AI, cycling intelligence, predictive mud logic, S-Scale MTB, OpenStreetMap AI, tactical cycling",
+  "softwareVersion": "1.9.0",
+  "keywords": "AI, cycling intelligence, heuristic mud analysis, technical grade hints, OpenStreetMap, tactical cycling",
   "author": {
     "@type": "Person",
     "name": "hifly81",
@@ -49,14 +49,14 @@
     "availability": "https://schema.org/InStock"
   },
   "featureList": [
-    "Predictive Mud Logic: AI analysis of soil and weather to predict trail conditions.",
-    "S-Scale Grading: Technical terrain classification from S0 to S5.",
-    "MCP Integration: Model Context Protocol for Claude, ChatGPT, and Cursor.",
-    "Tactical POI Discovery: Real-time identification of strategic water points and shelters.",
-    "Dynamic GPX Generation: Tailored routing based on technical skill and bike type."
+    "Mud Heuristic: 72-hour weather history with route-surface and slope proxies, reported in millimetres with low confidence.",
+    "Technical Grade Hints: OSM tags when present, otherwise confidence-scored surface and gradient inference.",
+    "MCP Integration: Typed Model Context Protocol tools for MCP-compatible clients.",
+    "Tactical POI Discovery: Route-area search for water points, shelters and other logistics.",
+    "Dynamic GPX Generation: Routed tracks exported with a tactical briefing."
   ],
   "screenshot": "https://hifly81.github.io/bikescout/images/preview.png",
-  "softwareRequirements": "Python 3.10+, MCP Client (Claude Desktop, etc.)"
+  "softwareRequirements": "Python 3.10+; ORS_API_KEY for routing and geocoding; local GGUF model for the GUI chat planner"
 }
 </script>
 
@@ -106,38 +106,38 @@
 
 <article class="max-w-3xl mx-auto py-20 px-6">
     <header class="mb-12 border-b border-slate-800 pb-12">
-        <h1 class="text-4xl md:text-6xl font-black uppercase italic text-white leading-none tracking-tighter">Geodesic <br><span class="neon-text">Accuracy</span></h1>
-        <p class="text-slate-500 font-bold uppercase tracking-widest text-sm italic">Core Concept: Geospatial Intelligence</p>
+        <h1 class="text-4xl md:text-6xl font-black uppercase italic text-white leading-none tracking-tighter">Distance &amp; <br><span class="neon-text">Gradient Accuracy</span></h1>
+        <p class="text-slate-500 font-bold uppercase tracking-widest text-sm italic">Core Concept: Route Geometry</p>
     </header>
 
     <div class="article-content">
-        <p>In the world of tactical cycling, distance is not a straight line on a flat map. Most consumer-grade cycling apps treat the Earth as a plane (Euclidean geometry), which leads to significant errors in distance and slope calculation. <strong>Geodesic Accuracy</strong> is the practice of measuring distance over the Earth's ellipsoidal surface.</p>
+        <p>On a cycling route, each leg between coordinates needs a distance on a curved Earth. BikeScout recomputes those legs from the route geometry with the <strong>Haversine great-circle formula</strong> on a mean spherical radius of 6,371,000 m.</p>
 
-        <p>BikeScout implements 100% Geodesic Accuracy to ensure that when we report a 15% gradient "Wall", it is physically accurate, whether you are riding at the Equator or the high latitudes of the Dolomites.</p>
+        <p>Using the geometry itself avoids relying on a routing summary for gradients. Elevation samples are smoothed with bounded jumps, and steepest gradients are capped at 45% to limit noisy GPS/DEM spikes.</p>
 
-        <h2>The Problem: Meridian Distortion</h2>
-        <p>The distance between degrees of longitude shrinks as you move away from the Equator. At 45°N (common in the Alps or Oregon), a degree of longitude is roughly 30% shorter than at the Equator. If your routing engine uses fixed multipliers, your total distance will be wrong, and your slope calculations will be purely fictional.</p>
+        <h2>Why Coordinates Matter</h2>
+        <p>The ground distance represented by a degree of longitude shrinks away from the Equator. Fixed degrees-to-metres multipliers would distort gradient calculations at mid latitudes. Haversine accounts for the sphere’s curvature; it does not model the Earth’s ellipsoid flattening.</p>
 
 
 
-        <h2>The Solution: The Haversine Formula</h2>
-        <p>To defeat this distortion, BikeScout ignores the summary data provided by standard APIs and recalculates every single coordinate segment using the <strong>Haversine Formula</strong>. This calculates the great-circle distance between two points on a sphere given their longitudes and latitudes.</p>
+        <h2>The Implementation: Haversine per Segment</h2>
+        <p>BikeScout walks the route coordinates and applies the Haversine formula to each consecutive pair. Invalid pairs contribute zero distance. Gradient is then derived from processed elevation samples over that horizontal distance.</p>
 
         <div class="formula-card">
             a = sin²(Δφ/2) + cos φ1 ⋅ cos φ2 ⋅ sin²(Δλ/2)<br>
-            c = 2 ⋅ atan2( √a, √(1−a) )<br>
-            d = R ⋅ c
+            c = 2 ⋅ asin( √min(1, a) )<br>
+            d = R ⋅ c,  R = 6,371,000 m
         </div>
 
         <h2>Tactical Impact: The "Wall %" Credibility</h2>
-        <p>Gradient (Slope) is the ratio between <strong>Vertical Gain</strong> and <strong>Horizontal Distance</strong>. By using Geodesic distance as our horizontal baseline, BikeScout eliminates the "flattening" effect of map projections. This is why our <code>climb_category</code> and <code>avg_gradient</code> metrics match the physical effort felt by the rider's legs, providing a higher level of tactical trust than generic GPS trackers.</p>
+        <p>Gradient is the ratio between <strong>elevation change</strong> and <strong>horizontal distance</strong>. Using per-segment spherical distance removes map-projection flattening, so <code>climb_category</code> and <code>avg_gradient</code> are consistent with the processed route geometry. They remain estimates from the supplied data, not a measurement of effort.</p>
 
         <h2>Why it Matters for AI</h2>
-        <p>Large Language Models (LLMs) cannot "feel" the terrain. They rely on the data we feed them. By providing Geodesically Accurate telemetry, BikeScout ensures the AI can accurately predict energy expenditure and technical difficulty without being misled by map distortion.</p>
+        <p>Large Language Models cannot "feel" the terrain; they consume the telemetry they are given. BikeScout supplies typed metrics with provenance, so chat and MCP clients can explain assumptions instead of inventing them.</p>
 
 
         <div class="mt-16 flex flex-wrap gap-4">
-            <span class="bg-slate-900 border border-slate-700 px-3 py-1 text-[10px] mono uppercase text-slate-400">#Geodesy</span>
+            <span class="bg-slate-900 border border-slate-700 px-3 py-1 text-[10px] mono uppercase text-slate-400">#Route-Geometry</span>
             <span class="bg-slate-900 border border-slate-700 px-3 py-1 text-[10px] mono uppercase text-slate-400">#Haversine</span>
             <span class="bg-slate-900 border border-slate-700 px-3 py-1 text-[10px] mono uppercase text-slate-400">#Tactical-Briefing</span>
         </div>
@@ -151,8 +151,8 @@
     </div>
     
     <div class="mb-4">
-        Licensed under <a href="https://github.com/hifly81/bikescout/blob/main/LICENSE" class="text-slate-400 hover:text-white transition-colors">AGPL-3.0</a> // 
-        Data by <span class="text-slate-500">OSM - ORS - Open-Meteo</span>
+        Licensed under <a href="https://github.com/hifly81/bikescout/blob/main/LICENSE" class="text-slate-400 hover:text-white transition-colors">AGPL-3.0-only</a> //
+        Data by <span class="text-slate-500">OSM - ORS/HeiGIT - Nominatim - Open-Meteo</span>
     </div>
 
     <div class="max-w-2xl mx-auto opacity-50">

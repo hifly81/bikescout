@@ -35,6 +35,13 @@ from geopy.distance import geodesic
 
 from bikescout.tools.mud import get_mud_risk_analysis
 from bikescout.tools.nutrition import get_nutrition_plan
+from bikescout.tools.terrain_models import (
+    DIVERGENCE_NOTE,
+    RACE_ALGORITHM_ID,
+    RACE_PERFORMANCE_ID,
+    race_climb_score,
+    vam_m_per_h,
+)
 from bikescout.tools.weather import apply_weather_windowing, get_weather_forecast
 
 matplotlib.use("Agg")
@@ -45,6 +52,11 @@ GRAVITY = 9.80665
 AIR_DENSITY = 1.225
 CRR_ROAD = 0.004
 CDA_CLIMB = 0.35
+SIMULATION_BASIS = (
+    "Coarse steady-power climb simulation (gravity/rolling/aero power balance); "
+    "wind and heat are flat threshold penalties without direction, drafting, "
+    "or speed feedback. Not field-calibrated and not an official UCI metric."
+)
 
 
 @dataclass(frozen=True)
@@ -228,6 +240,9 @@ class RaceAnalysisService:
                     "nutrition_plan": nutrition_plan,
                     "mud_risk": mud_risk,
                     "weather_basis": weather_basis,
+                    "climb_algorithm_id": RACE_ALGORITHM_ID,
+                    "performance_model_id": RACE_PERFORMANCE_ID,
+                    "model_divergence_note": DIVERGENCE_NOTE,
                 },
                 "climb_analysis": uci_climbs,
                 "performance_simulation": performance,
@@ -469,8 +484,11 @@ def _process_segments(points: List[Dict], surface: str) -> List[Dict]:
 
 def _detect_uci_climbs(segments: List[Dict]) -> List[Dict]:
     climbs, current, flat_b = [], [], 0
-    for s in segments:
+    start_index = 0
+    for index, s in enumerate(segments):
         if s["grade"] >= 1.5:
+            if not current:
+                start_index = index
             current.append(s)
             flat_b = 0
         elif current:
@@ -479,16 +497,16 @@ def _detect_uci_climbs(segments: List[Dict]) -> List[Dict]:
             if flat_b > 1000:
                 while current and current[-1]["grade"] < 1.0:
                     current.pop()
-                _finalize_climb_data(current, segments, climbs)
+                _finalize_climb_data(current, segments, climbs, start_index)
                 current, flat_b = [], 0
     if current:
         while current and current[-1]["grade"] < 1.0:
             current.pop()
-        _finalize_climb_data(current, segments, climbs)
+        _finalize_climb_data(current, segments, climbs, start_index)
     return climbs
 
 
-def _finalize_climb_data(current_climb, all_segments, climbs_list):
+def _finalize_climb_data(current_climb, all_segments, climbs_list, start_index=None):
     if not current_climb:
         return
 
@@ -500,9 +518,19 @@ def _finalize_climb_data(current_climb, all_segments, climbs_list):
         return
 
     if total_dist > 1500 and total_gain > 100:
-        score = (total_gain * avg_grade) / 10
-        start_idx = all_segments.index(current_climb[0])
-        km_start = sum(x["dist"] for x in all_segments[:start_idx]) / 1000
+        score = race_climb_score(total_gain, avg_grade)
+        if start_index is None:
+            # Identity comparison avoids value-equality collisions between
+            # repeated segments; fall back to 0 only for callers with no index.
+            start_index = next(
+                (
+                    index
+                    for index, segment in enumerate(all_segments)
+                    if segment is current_climb[0]
+                ),
+                0,
+            )
+        km_start = sum(x["dist"] for x in all_segments[:start_index]) / 1000
 
         category = (
             "HC"
@@ -523,7 +551,7 @@ def _finalize_climb_data(current_climb, all_segments, climbs_list):
                 "gain_m": round(total_gain, 1),
                 "avg_grade": round(avg_grade, 1),
                 "category": category,
-                "category_system": "bikescout_heuristic",
+                "category_system": RACE_ALGORITHM_ID,
             }
         )
 
@@ -619,7 +647,7 @@ def _calculate_performance(climbs, rider_w, bike_w, intensity, temp, wind_speed)
 
         speed_kmh = max(v_mps * 3.6, 5.0)
         time_hours = c["dist_km"] / speed_kmh
-        vam = c["gain_m"] / time_hours
+        vam = vam_m_per_h(c["gain_m"], time_hours)
 
         penalty = (target_power * 0.03 if temp > 28 else 0) + (
             target_power * 0.02 if wind_speed > 15 else 0
@@ -630,9 +658,11 @@ def _calculate_performance(climbs, rider_w, bike_w, intensity, temp, wind_speed)
             {
                 "climb": f"Climb @ km {c['km_start']} ({c['category']})",
                 "est_time_min": round(time_hours * 60, 1),
-                "est_vam": round(vam),
+                "est_vam": vam,
                 "target_wkg": round(target_wkg, 2),
                 "weather_adjusted_wkg": round(adj_wkg, 2),
+                "simulation_basis": SIMULATION_BASIS,
+                "confidence": "low",
             }
         )
     return results

@@ -25,10 +25,10 @@ from typing import Any, cast
 
 import streamlit as st
 
-from langchain_core.callbacks import CallbackManagerForLLMRun
+from langchain_core.callbacks import BaseCallbackHandler, CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
-from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.outputs import ChatGeneration, ChatResult, LLMResult
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.runnables import Runnable
@@ -134,7 +134,14 @@ class LlamaChatModel(BaseChatModel):
         )
         content = response["choices"][0]["message"]["content"]
         return ChatResult(
-            generations=[ChatGeneration(message=AIMessage(content=str(content).strip()))]
+            generations=[
+                ChatGeneration(
+                    message=AIMessage(
+                        content=str(content).strip(),
+                        usage_metadata=_usage_metadata(response),
+                    )
+                )
+            ]
         )
 
 
@@ -147,6 +154,44 @@ def _to_llama_message(message: BaseMessage) -> dict[str, str]:
     else:
         role = "user"
     return {"role": role, "content": str(message.content)}
+
+
+def _usage_metadata(response: dict[str, Any]) -> dict[str, int] | None:
+    """Translate llama.cpp usage counters into LangChain token metadata."""
+    usage = response.get("usage")
+    if not isinstance(usage, dict):
+        return None
+    mapping = {
+        "prompt_tokens": "input_tokens",
+        "completion_tokens": "output_tokens",
+        "total_tokens": "total_tokens",
+    }
+    metadata = {
+        target: int(usage[source])
+        for source, target in mapping.items()
+        if isinstance(usage.get(source), (int, float))
+    }
+    return metadata or None
+
+
+class _UsageCaptureHandler(BaseCallbackHandler):
+    """Copy LangChain token metadata into a caller-provided sink."""
+
+    def __init__(self, sink: dict[str, int]) -> None:
+        self.sink = sink
+
+    def on_llm_end(self, response: LLMResult, **kwargs: Any) -> None:
+        """Collect token counters from the last generation of the completed call."""
+        for generations in response.generations:
+            for generation in generations:
+                message = getattr(generation, "message", None)
+                usage = getattr(message, "usage_metadata", None)
+                if not isinstance(usage, dict):
+                    continue
+                for key in ("input_tokens", "output_tokens", "total_tokens"):
+                    value = usage.get(key)
+                    if isinstance(value, int):
+                        self.sink[key] = value
 
 
 def build_tactical_chain(model: BaseChatModel, system_prompt: str) -> Runnable[dict[str, Any], str]:
@@ -255,6 +300,7 @@ def generate_tactical_response(
     messages_history: Sequence[dict[str, Any]],
     model: LlamaChatModel,
     mission_context: dict[str, Any] | None = None,
+    usage_sink: dict[str, int] | None = None,
 ) -> str:
     json_schema = {
         "type": "json_object",
@@ -361,6 +407,18 @@ def generate_tactical_response(
                                             "type": "string",
                                             "description": "Analysis date YYYY-MM-DD. Default tomorrow, max 5 days ahead.",
                                         },
+                                        "weather_window_start_hour": {
+                                            "type": ["integer", "null"],
+                                            "minimum": 0,
+                                            "maximum": 23,
+                                            "description": "Inclusive ride-window start hour (0-23). Omit for the duration-aware default.",
+                                        },
+                                        "weather_window_end_hour": {
+                                            "type": ["integer", "null"],
+                                            "minimum": 0,
+                                            "maximum": 23,
+                                            "description": "Inclusive ride-window end hour (0-23). Omit for the mission-duration default.",
+                                        },
                                     },
                                     "required": ["bike_type", "tire_size", "location_name"],
                                 },
@@ -409,6 +467,13 @@ Bike and difficulty normalization rules:
 - Map profile from bike_type: mtb/enduro/gravel -> cycling-mountain, road -> cycling-road, e-mtb -> cycling-electric.
 - Set every explicitly requested include_* flag to true, even for road rides.
 
+Weather window rules:
+- Set weather_window_start_hour and weather_window_end_hour as 0-23 integers only when the user names a ride time slot. Use 24-hour values ("9am to 1pm" -> 9 and 13).
+- Explicit ranges win: "weather window 08:00-12:00" -> 8 and 12; "from 21 to 23" -> 21 and 23.
+- Dayparts are allowed but must be stated in briefing: morning -> 7-12, afternoon -> 12-18, evening -> 17-21.
+- If only one bound is given, set only that bound; the tool supplies the other from its duration-aware default.
+- If the user gives no time at all, omit both fields so the tool uses the forecast reference hour.
+
 Routing preference extraction rules:
 - If the user asks to stay south, north, east, or west of the start area, set direction_bias accordingly.
 - If the user asks for south-east, south and east, or similar, set direction_bias to multiple values, e.g. ["south", "east"].
@@ -435,4 +500,7 @@ Examples:
 
     history = to_langchain_messages(messages_history, limit=6)
     chain = build_tactical_chain(model.with_response_format(json_schema), system_prompt)
-    return chain.invoke({"chat_history": history}).strip()
+    config: dict[str, Any] = {}
+    if usage_sink is not None:
+        config["callbacks"] = [_UsageCaptureHandler(usage_sink)]
+    return chain.invoke({"chat_history": history}, config=cast(Any, config)).strip()

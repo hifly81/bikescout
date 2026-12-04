@@ -116,8 +116,8 @@
         "reference_hour": "Calculated window 10-17"
       },
       "safety_advice": {
-        "status": "🔵 [WATCH]",
-        "message": "Sub-optimal: Light rain possible or stiff breeze. Manageable for experienced riders.",
+        "status": "WATCH",
+        "message": "Sub-optimal weather: rain probability above 30% or wind speed above 25 km/h in the worst forecast hour. Manageable for experienced riders; monitor changes.",
         "wind_risk_score": 20.9,
         "gear_advice": "Standard (Short sleeves, summer bibs, light base layer)"
       }

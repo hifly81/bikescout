@@ -3,14 +3,14 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>MTB Mud Prediction: How TAEL Estimates Trail Conditions After Rain</title>
-    <meta name="description" content="Discover how BikeScout’s TAEL model predicts MTB trail mud risk after rain using precipitation memory, drainage coefficients, evaporation lag, and terrain-aware analysis.">
+    <title>MTB Mud Prediction: How TAEL Estimates Trail Moisture After Rain</title>
+    <meta name="description" content="Learn how BikeScout’s TAEL heuristic estimates trail moisture from 72 hours of weather history, route surface and gradient proxies, with explicit confidence and limitations.">
     <meta name="keywords" content="AI, Model Context Protocol, MTB Intelligence, Gravel Scouting, Cycling Geodata, Mud Prediction, Trail Analysis">
     <meta name="robots" content="index, follow">
     <link rel="canonical" href="https://hifly81.github.io/bikescout/encyclopedia/tael_enc.html" />
     <link rel="icon" type="image/svg+xml" href="../images/favicon.svg">
     <meta property="og:title" content="BikeScout | Tactical Cycling Intelligence">
-    <meta property="og:description" content="Stop guessing. Analyze soil drainage, technical grade and elevation with the first AI-powered cycling scout.">
+    <meta property="og:description" content="Stop guessing. Review route conditions, technical grade hints, elevation and ride windows before you ride.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://hifly81.github.io/bikescout/encyclopedia/tael_enc.html">
     <meta property="og:image" content="https://hifly81.github.io/bikescout/images/preview.png">
@@ -30,13 +30,13 @@
   "@type": "SoftwareApplication",
   "name": "BikeScout",
   "alternateName": "BikeScout Tactical Intelligence",
-  "description": "Advanced AI for tactical cycling intelligence. Features predictive mud logic, S-Scale terrain grading, and real-time OSM data analysis for AI-powered route planning.",
+  "description": "Open-source cycling route planner with heuristic mud analysis, technical grade hints, weather ride windows and GPX export for MTB, gravel, road and e-bike riders.",
   "applicationCategory": "MapApplication, HealthApplication",
   "operatingSystem": "Independent",
   "downloadUrl": "https://github.com/hifly81/bikescout",
   "license": "https://www.gnu.org/licenses/agpl-3.0-standalone.html",
-  "softwareVersion": "1.8.0",
-  "keywords": "AI, cycling intelligence, predictive mud logic, S-Scale MTB, OpenStreetMap AI, tactical cycling",
+  "softwareVersion": "1.9.0",
+  "keywords": "AI, cycling intelligence, heuristic mud analysis, technical grade hints, OpenStreetMap, tactical cycling",
   "author": {
     "@type": "Person",
     "name": "hifly81",
@@ -49,14 +49,14 @@
     "availability": "https://schema.org/InStock"
   },
   "featureList": [
-    "Predictive Mud Logic: AI analysis of soil and weather to predict trail conditions.",
-    "S-Scale Grading: Technical terrain classification from S0 to S5.",
-    "MCP Integration: Model Context Protocol for Claude, ChatGPT, and Cursor.",
-    "Tactical POI Discovery: Real-time identification of strategic water points and shelters.",
-    "Dynamic GPX Generation: Tailored routing based on technical skill and bike type."
+    "Mud Heuristic: 72-hour weather history with route-surface and slope proxies, reported in millimetres with low confidence.",
+    "Technical Grade Hints: OSM tags when present, otherwise confidence-scored surface and gradient inference.",
+    "MCP Integration: Typed Model Context Protocol tools for MCP-compatible clients.",
+    "Tactical POI Discovery: Route-area search for water points, shelters and other logistics.",
+    "Dynamic GPX Generation: Routed tracks exported with a tactical briefing."
   ],
   "screenshot": "https://hifly81.github.io/bikescout/images/preview.png",
-  "softwareRequirements": "Python 3.10+, MCP Client (Claude Desktop, etc.)"
+  "softwareRequirements": "Python 3.10+; ORS_API_KEY for routing and geocoding; local GGUF model for the GUI chat planner"
 }
 </script>
 
@@ -111,30 +111,32 @@
     </header>
 
     <div class="article-content">
-        <p>The <strong>TAEL® (Terrain-Aware Evaporation Lag)</strong> Model is BikeScout’s algorithm designed to solve the "Post-Rain Paradox": why do trails remain saturated even after hours of direct sunlight? Unlike basic weather apps, TAEL treats the soil as a dynamic capacitor that stores and releases moisture at different rates.</p>
+        <p>The <strong>TAEL® (Terrain-Aware Evaporation Lag)</strong> model is BikeScout’s heuristic reservoir for the "post-rain" question: why a trail can still be wet after the sky clears. It combines recent weather with route context.</p>
 
         <h2>The Core Logic</h2>
-        <p>TAEL® operates on the principle that evaporation is not instantaneous. It calculates a "Lag Factor" based on three variables: <strong>Cumulative Precipitation (72h)</strong>, <strong>Soil Drainage Class</strong> (Clay, Loam, Sand), and <strong>Photonic Energy flux</strong>.</p>
+        <p>TAEL processes hourly Open-Meteo <strong>precipitation, temperature, wind and cloud cover over 72 hours</strong>, plus the selected route’s surface label and average/peak gradient. Each hour updates a reservoir; temperature, wind and cloud-adjusted solar altitude control the drying multiplier. A seasonal bias seeds the reservoir, and the response reports <code>model_confidence: low</code>.</p>
 
         <div class="tech-box">
-            <span class="mono text-neon-text font-bold">// TAEL® MOISTURE INDEX FORMULA</span><br>
-            <span class="mono text-slate-400">Index = (Precip_72h * Drainage_Coeff) / (Temp_Efficiency + Solar_Persistence)</span>
+            <span class="mono text-neon-text font-bold">// TAEL® RESERVOIR UPDATE (PER HOUR)</span><br>
+            <span class="mono text-slate-400">M = M * exp(-k * Dt) + rain</span><br>
+            <span class="mono text-slate-400">Dt = temp_factor * wind_factor * (1 + cloud_adjusted_solar_factor)</span><br>
+            <span class="mono text-slate-400">k = base_surface_coeff * terrain_factor * drainage_proxy_factor</span>
         </div>
 
         <h2>Drainage Coefficients</h2>
-        <p>Different surfaces have different "memories". TAEL® assigns specific weights to soil types detected via surface sensing:</p>
+        <p>Different route surfaces get different starting decay coefficients. Drainage is a <strong>proxy inferred from the ORS surface label and route gradient.</strong></p>
         <ul>
-            <li><strong>Clay/Compact:</strong> High retention, slow lag (Mud risk remains high for 48h+).</li>
-            <li><strong>Gravel/Fine Gravel:</strong> Low retention, fast lag (Quick recovery).</li>
-            <li><strong>Forest Loam:</strong> Variable lag based on organic saturation.</li>
+            <li><strong>Clay:</strong> base coefficient 0.04 (slowest drying).</li>
+            <li><strong>Gravel / sand / asphalt:</strong> base coefficients 0.15 / 0.30 / 0.50 (faster drying).</li>
+            <li><strong>Dirt / grass / earth:</strong> base coefficients 0.08 / 0.10 / 0.08, adjusted by slope and any supplied drainage hint.</li>
         </ul>
 
         <h2>Tactical Advantage</h2>
-        <p>The TAEL® Model provides a <code>mud_risk_score</code> from 1 to 100. This is used by the AI to suggest tire tread patterns and pressure. If TAEL predicts a "Saturation Lock", the briefing will recommend higher-profile knobs and lower PSI, even if the current sky is clear.</p>
+        <p>The response exposes <code>mud_risk_numeric</code> (reservoir moisture in millimetres), <code>mud_risk_score</code> labels (Low / Medium / High / Extreme), traction and trail-damage labels, a dry-time estimate and explicit <code>model_basis</code> / <code>model_limitations</code>. Tire setup uses a deterministic <code>mud_index = clamp(mm / 20, 0, 1)</code> feeding an uncalibrated pressure heuristic; it does not infer tread from measured soil. Verify conditions on site.</p>
 
         <div class="mt-16 flex flex-wrap gap-4">
-            <span class="bg-slate-900 border border-slate-700 px-3 py-1 text-[10px] mono uppercase text-slate-400">#Soil-Science</span>
-            <span class="bg-slate-900 border border-slate-700 px-3 py-1 text-[10px] mono uppercase text-slate-400">#Predictive-Modeling</span>
+            <span class="bg-slate-900 border border-slate-700 px-3 py-1 text-[10px] mono uppercase text-slate-400">#Weather-History</span>
+            <span class="bg-slate-900 border border-slate-700 px-3 py-1 text-[10px] mono uppercase text-slate-400">#Heuristic-Model</span>
             <span class="bg-slate-900 border border-slate-700 px-3 py-1 text-[10px] mono uppercase text-slate-400">#TAEL®</span>
         </div>
     </div>
@@ -146,8 +148,8 @@
     </div>
     
     <div class="mb-4">
-        Licensed under <a href="https://github.com/hifly81/bikescout/blob/main/LICENSE" class="text-slate-400 hover:text-white transition-colors">AGPL-3.0</a> // 
-        Data by <span class="text-slate-500">OSM - ORS - Open-Meteo</span>
+        Licensed under <a href="https://github.com/hifly81/bikescout/blob/main/LICENSE" class="text-slate-400 hover:text-white transition-colors">AGPL-3.0-only</a> //
+        Data by <span class="text-slate-500">OSM - ORS/HeiGIT - Nominatim - Open-Meteo</span>
     </div>
 
     <div class="max-w-2xl mx-auto opacity-50">

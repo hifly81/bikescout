@@ -78,19 +78,6 @@ Ask in natural language; BikeScout resolves coordinates, routes, analyzes and re
 
 The briefing includes route geometry, surface breakdown, elevation and climbs, weather and mud risk, a Go/No-Go verdict, mechanical setup, nutrition, POIs and export links.
 
-## MCP tools
-
-| Tool | What it does |
-| :--- | :--- |
-| `geocode_location` | Resolve a place name to coordinates. |
-| `trail_scout` | Full mission with typed rider, bike and mission profiles. |
-| `trail_scout_simple` | Unified orchestrator for scalar intents; the recommended entry point for agents. |
-| `check_trail_weather` | Short-term tactical forecast for a location. |
-| `ride_window_planner` | Best ride window for a duration, surface and date. |
-| `hydration_scout` | Hydration and electrolyte plan. |
-| `analyze_gpx_track` | Imported track and race audit. |
-
-Resources: `bikescout://altimetry/{filename}`, `bikescout://maps/{filename}`, `bikescout://gpx/{filename}`, `bikescout://race/{filename}`.
 
 ## Demo
 

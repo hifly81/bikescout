@@ -1,0 +1,21 @@
+# Smithery configuration file: https://smithery.ai/docs/build/project-config
+# BikeScout is distributed on PyPI; uvx runs the published package.
+
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties:
+      orsApiKey:
+        type: string
+        description: "OpenRouteService API key from HeiGIT (https://openrouteservice.org/). Required for routing, geocoding and POI requests."
+    required:
+      - orsApiKey
+  commandFunction:
+    # Build the stdio command from the user-provided key.
+    |-
+    (config) => ({
+      command: 'uvx',
+      args: ['bikescout'],
+      env: { ORS_API_KEY: config.orsApiKey }
+    })

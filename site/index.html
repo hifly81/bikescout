@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>BikeScout: AI Cycling Route Planner for MTB, Gravel and Road.</title>
-    <meta name="description" content="Analyze GPX routes, predict mud risk, grade trail difficulty with S-Scale, and plan MTB, gravel, road, and e-bike rides with AI-powered cycling intelligence.">
+    <meta name="description" content="Analyze GPX routes, estimate mud risk, grade trail difficulty with S-Scale, and plan MTB, gravel, road, and e-bike rides with AI-powered cycling intelligence.">
     <meta name="keywords" content="AI, Model Context Protocol, MTB Intelligence, Gravel Scouting, Cycling Geodata, Mud Prediction, Trail Analysis">
     <meta name="robots" content="index, follow">
     <link rel="canonical" href="https://hifly81.github.io/bikescout">
@@ -14,6 +14,11 @@
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://hifly81.github.io/bikescout">
     <meta property="og:image" content="https://hifly81.github.io/bikescout/images/preview.png">
+    <meta property="og:site_name" content="BikeScout">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="BikeScout | Tactical Cycling Intelligence">
+    <meta name="twitter:description" content="Plan MTB, gravel, road and e-bike rides with mud risk, weather windows, tire setup and nutrition intelligence.">
+    <meta name="twitter:image" content="https://hifly81.github.io/bikescout/images/preview.png">
     <meta http-equiv="content-language" content="en">
 
     <script async src="js/gtag.js?id=G-YTC60Z790M"></script>
@@ -30,13 +35,13 @@
   "@type": "SoftwareApplication",
   "name": "BikeScout",
   "alternateName": "BikeScout Tactical Intelligence",
-  "description": "Advanced AI for tactical cycling intelligence. Features predictive mud logic, S-Scale terrain grading, and real-time OSM data analysis for AI-powered route planning.",
+  "description": "Advanced AI for tactical cycling intelligence. Features mud-risk heuristics, S-Scale terrain grading, and OpenStreetMap data analysis for AI-powered route planning.",
   "applicationCategory": "MapApplication, HealthApplication",
   "operatingSystem": "Independent",
   "downloadUrl": "https://github.com/hifly81/bikescout",
   "license": "https://www.gnu.org/licenses/agpl-3.0-standalone.html",
   "softwareVersion": "1.9.0",
-  "keywords": "AI, cycling intelligence, predictive mud logic, S-Scale MTB, OpenStreetMap AI, tactical cycling",
+  "keywords": "AI, cycling intelligence, mud-risk heuristics, S-Scale MTB, OpenStreetMap AI, tactical cycling",
   "author": {
     "@type": "Person",
     "name": "hifly81",
@@ -49,7 +54,7 @@
     "availability": "https://schema.org/InStock"
   },
   "featureList": [
-    "Predictive Mud Logic: AI analysis of soil and weather to predict trail conditions.",
+    "Mud-risk heuristics: soil and weather analysis to estimate trail conditions.",
     "S-Scale Grading: Technical terrain classification from S0 to S5.",
     "MCP Integration: Model Context Protocol for Claude, ChatGPT, and Cursor.",
     "Tactical POI Discovery: Real-time identification of strategic water points and shelters.",
@@ -102,6 +107,7 @@
         <a href="cycling_encyclopedia.html">Encyclopedia</a>
         <a href="race_analysis.html">Race Analysis</a>
         <a href="about.html">About</a>
+        <a href="https://github.com/hifly81/bikescout/stargazers" class="text-emerald-400">Star on GitHub</a>
     </div>
 </div>
 
@@ -110,11 +116,16 @@
         <a href="index.html" class="text-xl font-black italic uppercase tracking-tighter text-white">
             Bike<span class="neon-text">Scout</span>
         </a>
-        <div class="hidden md:flex gap-8 font-bold text-xs uppercase tracking-widest text-slate-400">
-            <a href="blog.html" class="hover:text-neon-text transition-colors">Blog</a>
-            <a href="cycling_encyclopedia.html" class="hover:text-neon-text transition-colors">Encyclopedia</a>
-            <a href="race_analysis.html" class="hover:text-neon-text transition-colors">Race Analysis</a>
-            <a href="about.html" class="hover:text-neon-text transition-colors">About</a>
+        <div class="hidden md:flex items-center gap-8">
+            <div class="flex gap-8 font-bold text-xs uppercase tracking-widest text-slate-400">
+                <a href="blog.html" class="hover:text-neon-text transition-colors">Blog</a>
+                <a href="cycling_encyclopedia.html" class="hover:text-neon-text transition-colors">Encyclopedia</a>
+                <a href="race_analysis.html" class="hover:text-neon-text transition-colors">Race Analysis</a>
+                <a href="about.html" class="hover:text-neon-text transition-colors">About</a>
+            </div>
+            <a href="https://github.com/hifly81/bikescout/stargazers" class="inline-flex items-center gap-2 border border-emerald-500/50 bg-emerald-500/5 text-emerald-400 px-4 py-2 rounded-full mono text-[10px] font-bold uppercase tracking-widest hover:bg-emerald-500/20 hover:border-emerald-400 transition-all">
+                <i class="fas fa-star"></i> Star
+            </a>
         </div>
         <button id="menu-btn" class="md:hidden text-white text-2xl"><i class="fas fa-bars"></i></button>
     </div>
@@ -123,9 +134,12 @@
 <header class="hero-mesh relative border-b border-slate-800 py-16 px-6 text-center">
     <div class="absolute top-0 left-0 w-full h-full bg-gradient-to-b from-transparent to-[#0b0f1a]"></div>
     <div class="relative max-w-6xl mx-auto">
+        <h1 class="text-4xl md:text-6xl font-black italic uppercase tracking-tighter text-white mb-6 leading-none">
+            AI cycling route planner for MTB, gravel, road and e-bike riders
+        </h1>
         <p class="text-xl md:text-2xl text-slate-400 max-w-4xl mx-auto mb-10 leading-relaxed">
            BikeScout is a specialized AI engine for MTB, Road, E-Bike, and Gravel mission planning. 
-           It transforms raw map data into Tactical Intelligence, predicting terrain conditions and trail hazards.
+           It transforms raw map data into Tactical Intelligence, estimating terrain conditions and trail hazards.
         </p>
         <div class="flex flex-col md:flex-row justify-center items-center gap-6">
             <a href="https://github.com/hifly81/bikescout" class="mono text-xs font-bold uppercase tracking-widest bg-white text-black px-8 py-4 rounded-full hover:bg-neon-text transition-all">
@@ -135,6 +149,11 @@
             <a href="documentation/index.html"
                class="w-full md:w-auto font-mono text-xs font-bold uppercase tracking-widest border border-emerald-500/50 bg-emerald-500/5 text-emerald-400 px-8 py-4 rounded-full hover:bg-emerald-500/20 hover:border-emerald-400 transition-all flex items-center justify-center">
                 User Guide <i class="fas fa-book-open ml-2"></i>
+            </a>
+        </div>
+        <div class="mt-6 flex justify-center">
+            <a href="https://github.com/hifly81/bikescout/stargazers" aria-label="Star BikeScout on GitHub">
+                <img src="https://img.shields.io/github/stars/hifly81/bikescout?style=social" alt="GitHub stars" height="20">
             </a>
         </div>
     </div>
@@ -201,6 +220,72 @@
     <div id="terminal-body" class="grid grid-cols-1 lg:grid-cols-5 min-h-[1px]"></div>
 </section>
 
+<section class="max-w-6xl mx-auto py-24 px-6 border-t border-slate-900">
+    <div class="text-center mb-12">
+        <p class="mono text-[10px] uppercase tracking-[0.4em] text-neon-text mb-3">Start in 60 seconds</p>
+        <h2 class="text-3xl md:text-4xl font-black italic uppercase tracking-tighter text-white mb-4">From install to first briefing</h2>
+        <p class="text-slate-400 leading-relaxed max-w-3xl mx-auto">
+            Two ways in: a typed MCP server for Claude Desktop, Cursor, Codex, Gemini, Windsurf and Cline, or the local Streamlit GUI.
+            Both need Python 3.10+ and a free OpenRouteService API key.
+        </p>
+    </div>
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-8 items-stretch">
+        <div class="bg-slate-900/50 border border-slate-800 rounded-lg overflow-hidden flex flex-col">
+            <div class="px-5 py-4 border-b border-slate-800">
+                <p class="mono text-[10px] uppercase tracking-[0.3em] text-neon-text mb-1">Start in 60 seconds</p>
+                <h3 class="text-xl font-black italic uppercase tracking-tighter text-white">MCP client</h3>
+            </div>
+            <div class="p-5 flex-1">
+                <ol class="space-y-3 text-sm text-slate-300">
+                    <li><span class="mono text-neon-text text-xs mr-2">01</span> Add the config below to Claude Desktop, Cursor, Codex, Gemini, Windsurf or Cline.</li>
+                    <li><span class="mono text-neon-text text-xs mr-2">02</span> Replace <code class="mono text-neon-text">your_key</code> with a free OpenRouteService key.</li>
+                    <li><span class="mono text-neon-text text-xs mr-2">03</span> Ask your agent to plan a ride; BikeScout resolves the place, routes it and returns the briefing.</li>
+                </ol>
+            </div>
+            <div class="mt-auto border-t border-slate-800">
+                <div class="px-4 py-2 mono text-[10px] uppercase tracking-widest text-slate-500">MCP client config</div>
+                <pre class="p-5 text-xs text-slate-300 overflow-x-auto"><code>{
+  "mcpServers": {
+    "bikescout": {
+      "command": "uvx",
+      "args": ["bikescout"],
+      "env": { "ORS_API_KEY": "your_key" }
+    }
+  }
+}</code></pre>
+                <div class="px-5 pb-5">
+                    <a href="documentation/index.html#mcp-gui" class="mono text-[10px] font-bold uppercase tracking-widest text-neon-text hover:text-white transition-colors">MCP setup guide <i class="fas fa-arrow-right ml-1"></i></a>
+                </div>
+            </div>
+        </div>
+        <div class="bg-slate-900/50 border border-slate-800 rounded-lg overflow-hidden flex flex-col">
+            <div class="px-5 py-4 border-b border-slate-800">
+                <p class="mono text-[10px] uppercase tracking-[0.3em] text-neon-text mb-1">Start in 60 seconds</p>
+                <h3 class="text-xl font-black italic uppercase tracking-tighter text-white">Local GUI</h3>
+            </div>
+            <div class="p-5 flex-1">
+                <ol class="space-y-3 text-sm text-slate-300">
+                    <li><span class="mono text-neon-text text-xs mr-2">01</span> Clone the repository and sync the environment with <code class="mono text-neon-text">uv sync</code>.</li>
+                    <li><span class="mono text-neon-text text-xs mr-2">02</span> Add <code class="mono text-neon-text">ORS_API_KEY</code> to <code class="mono text-neon-text">.env</code> or the Routing &amp; API sidebar.</li>
+                    <li><span class="mono text-neon-text text-xs mr-2">03</span> Launch Streamlit and open <code class="mono text-neon-text">localhost:8501</code>.</li>
+                    <li><span class="mono text-neon-text text-xs mr-2">04</span> Optional: download a GGUF model in the picker for chat; the guided form works without it.</li>
+                </ol>
+                <p class="mt-4 text-xs text-slate-500 italic">The first <code class="mono">uv sync</code> downloads the local planner stack; later starts take seconds.</p>
+            </div>
+            <div class="mt-auto border-t border-slate-800">
+                <div class="px-4 py-2 mono text-[10px] uppercase tracking-widest text-slate-500">GUI quickstart</div>
+                <pre class="p-5 text-xs text-slate-300 overflow-x-auto"><code>git clone https://github.com/hifly81/bikescout.git
+cd bikescout
+uv sync
+echo 'ORS_API_KEY=your_key' > .env
+uv run streamlit run src/bikescout/app.py</code></pre>
+                <div class="px-5 pb-5">
+                    <a href="documentation/index.html#gui" class="mono text-[10px] font-bold uppercase tracking-widest text-neon-text hover:text-white transition-colors">GUI setup guide <i class="fas fa-arrow-right ml-1"></i></a>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
 
 <section class="max-w-6xl mx-auto py-24 px-6 border-t border-slate-900">
     <div class="bg-slate-900/50 border border-slate-800 p-8 rounded-lg relative overflow-hidden group">
@@ -211,12 +296,12 @@
             <h4 class="text-white font-black italic uppercase text-lg mb-4">The AI Advantage</h4>
             <div class="grid grid-cols-2 md:grid-cols-4 gap-8">
                 <div>
-                    <span class="block text-2xl font-bold text-white leading-none">100%</span>
-                    <span class="text-[10px] text-slate-500 uppercase font-bold mono">Local execution</span>
+                    <span class="block text-2xl font-bold text-white leading-none">LOCAL</span>
+                    <span class="text-[10px] text-slate-500 uppercase font-bold mono">LLM option</span>
                 </div>
                 <div>
-                    <span class="block text-2xl font-bold text-white leading-none">Zero</span>
-                    <span class="text-[10px] text-slate-500 uppercase font-bold mono">Hallucinations</span>
+                    <span class="block text-2xl font-bold text-white leading-none">TYPED</span>
+                    <span class="text-[10px] text-slate-500 uppercase font-bold mono">Tool contracts</span>
                 </div>
                 <div>
                     <span class="block text-2xl font-bold text-white leading-none">OSM</span>
@@ -235,6 +320,12 @@
 </section>
 
 <footer class="py-12 border-t border-slate-900 text-center text-slate-600 mono text-[10px] uppercase tracking-[0.4em] leading-relaxed">
+    <div class="mb-6">
+        <a href="https://github.com/hifly81/bikescout/stargazers" class="inline-flex items-center gap-2 border border-emerald-500/50 bg-emerald-500/5 text-emerald-400 px-5 py-3 rounded-full font-bold uppercase tracking-widest hover:bg-emerald-500/20 hover:border-emerald-400 transition-all">
+            <i class="fas fa-star"></i> Star BikeScout on GitHub
+        </a>
+    </div>
+
     <div class="mb-4">
         BikeScout @ 2026 // <span class="text-white"><a href="mailto:bikescout.mcp@gmail.com">hifly81</a></span>
     </div>

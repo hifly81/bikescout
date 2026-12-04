@@ -486,6 +486,9 @@
                         <p style="font-size: 0.85rem; color: #94a3b8; margin-top: 0.75rem;">
                             This matches the committed client configs; Codex uses the equivalent TOML form in <code>.codex/config.toml</code>. Keep <code>ORS_API_KEY</code> in a local, untracked <code>.env</code> next to the checkout — never in a client config.
                         </p>
+                        <p style="font-size: 0.85rem; color: #94a3b8; margin-top: 0.5rem;">
+                            Zero-install alternative: use <code>"command": "uvx", "args": ["bikescout"]</code> in the same config. <code>uvx</code> downloads the published package and starts the same stdio server; provide <code>ORS_API_KEY</code> in the client environment or a local <code>.env</code>.
+                        </p>
                     </div>
                 </div>
             </div>

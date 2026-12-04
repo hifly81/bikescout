@@ -1,0 +1,33 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.hifly81/bikescout",
+  "title": "BikeScout",
+  "description": "MCP server for MTB, gravel and road ride planning: mud risk, weather, tire setup.",
+  "websiteUrl": "https://hifly81.github.io/bikescout/",
+  "repository": {
+    "url": "https://github.com/hifly81/bikescout",
+    "source": "github"
+  },
+  "version": "1.9.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "bikescout",
+      "version": "1.9.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "ORS_API_KEY",
+          "description": "OpenRouteService API key from HeiGIT; required for routing, geocoding and POI requests.",
+          "isRequired": true,
+          "isSecret": true,
+          "format": "string"
+        }
+      ]
+    }
+  ]
+}

@@ -1,5 +1,11 @@
 # Changelog - BikeScout
 
+## [1.9.0]
+* release 1.9.0 ([d39882d](https://github.com/hifly81/bikescout/commit/d39882d9db1751e2d1879409982e3a716bdf33fc))
+* fix(ui): explain Go/No-Go verdicts and clean up summary cards ([45d3976](https://github.com/hifly81/bikescout/commit/45d39766e05d4cb180e8dd9ce6566a297a1b936b))
+* feat(tools): harden heuristics and make model divergences explicit ([8d78cf4](https://github.com/hifly81/bikescout/commit/8d78cf4d4039167b325b8b01d38861da65345fe9))
+* changelog ([d66b8a1](https://github.com/hifly81/bikescout/commit/d66b8a12ad770f6b4be150592b18fd15e5b69574))
+
 ## [1.8.0]
 * release 1.8.0 ([76bebeb](https://github.com/hifly81/bikescout/commit/76bebeb618da0ee0a0642689497ba18817c3f4bf))
 * feat(planning): enforce analysis date window and surface it in UI ([2d59b37](https://github.com/hifly81/bikescout/commit/2d59b375912d5946a93cc371109d9f7d715bb000))

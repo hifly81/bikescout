@@ -1,5 +1,10 @@
 # Changelog - BikeScout
 
+## [1.9.1]
+* feat(ride-log): add JSON export and delete actions ([ab627f2](https://github.com/hifly81/bikescout/commit/ab627f2ca110b033b700c34600a2365033653651))
+* chore(distribution): add MCP manifests and improve onboarding ([a869d50](https://github.com/hifly81/bikescout/commit/a869d5016396130625123394f9cf3476c5c94b21))
+* changelog ([c96d8fc](https://github.com/hifly81/bikescout/commit/c96d8fc17f3b6c95522ff3db2c327677fbc91c05))
+
 ## [1.9.0]
 * release 1.9.0 ([d39882d](https://github.com/hifly81/bikescout/commit/d39882d9db1751e2d1879409982e3a716bdf33fc))
 * fix(ui): explain Go/No-Go verdicts and clean up summary cards ([45d3976](https://github.com/hifly81/bikescout/commit/45d39766e05d4cb180e8dd9ce6566a297a1b936b))

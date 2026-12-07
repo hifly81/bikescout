@@ -215,12 +215,7 @@ def get_ride(ride_id: int) -> dict[str, Any] | None:
         row = connection.execute("SELECT * FROM rides WHERE id = ?", (ride_id,)).fetchone()
         if row is None:
             return None
-        ride = dict(row)
-        ride["warnings"] = _json_load(ride.pop("warnings_json", None), [])
-        ride["raw_args"] = _json_load(ride.pop("raw_args_json", None), {})
-        ride["effective_args"] = _json_load(ride.pop("effective_args_json", None), {})
-        ride["result"] = _json_load(ride.pop("result_json", None), {})
-        return ride
+        return _decode_ride_row(row)
     finally:
         connection.close()
 
@@ -309,3 +304,66 @@ def mark_scores_synced(ride_id: int, synced: bool = True) -> None:
         connection.commit()
     finally:
         connection.close()
+
+
+def delete_ride(ride_id: int) -> bool:
+    """Delete a stored ride and its feedback."""
+    connection = _connect()
+    try:
+        cursor = connection.execute("DELETE FROM rides WHERE id = ?", (ride_id,))
+        connection.commit()
+        return cursor.rowcount > 0
+    finally:
+        connection.close()
+
+
+def _decode_ride_row(row: sqlite3.Row) -> dict[str, Any]:
+    ride = dict(row)
+    ride["warnings"] = _json_load(ride.pop("warnings_json", None), [])
+    ride["raw_args"] = _json_load(ride.pop("raw_args_json", None), {})
+    ride["effective_args"] = _json_load(ride.pop("effective_args_json", None), {})
+    ride["result"] = _json_load(ride.pop("result_json", None), {})
+    return ride
+
+
+def get_ride_export(ride_id: int) -> dict[str, Any] | None:
+    """Return one ride with feedback, suitable for JSON export."""
+    ride = get_ride(ride_id)
+    if ride is None:
+        return None
+    feedback = get_feedback(ride_id)
+    if feedback is not None:
+        ride["feedback"] = feedback
+    return ride
+
+
+def export_rides(limit: int = 500) -> list[dict[str, Any]]:
+    """Return recent rides with decoded payloads and feedback for export."""
+    connection = _connect()
+    try:
+        rows = connection.execute(
+            "SELECT * FROM rides ORDER BY id DESC LIMIT ?",
+            (max(1, limit),),
+        ).fetchall()
+        ride_ids = [int(row["id"]) for row in rows]
+        feedback_by_id: dict[int, dict[str, Any]] = {}
+        if ride_ids:
+            placeholders = ",".join("?" for _ in ride_ids)
+            feedback_rows = connection.execute(
+                f"SELECT * FROM ride_feedback WHERE ride_id IN ({placeholders})",
+                ride_ids,
+            ).fetchall()
+            feedback_by_id = {
+                int(feedback["ride_id"]): dict(feedback) for feedback in feedback_rows
+            }
+    finally:
+        connection.close()
+
+    exported: list[dict[str, Any]] = []
+    for row in rows:
+        ride = _decode_ride_row(row)
+        feedback = feedback_by_id.get(int(ride["id"]))
+        if feedback is not None:
+            ride["feedback"] = feedback
+        exported.append(ride)
+    return exported

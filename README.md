@@ -125,7 +125,7 @@ BikeScout handles multi-step requests. It combines real-time data with cycling-s
 
 ### Ride Log
 
-Successful guided and chat missions are stored locally in `~/.bikescout/ride_log.sqlite`. Open the **Ride Log** tab to reopen a saved route, rate how well it matched, and record post-ride feedback. Chat Planner feedback is linked to the original Langfuse trace when tracing is enabled; feedback otherwise stays local.
+Successful guided and chat missions are stored locally in `~/.bikescout/ride_log.sqlite`. Open the **Ride Log** tab to reopen a saved route, rate how well it matched, record post-ride feedback, export the snapshot as JSON, or delete it with confirmation. Chat Planner feedback is linked to the original Langfuse trace when tracing is enabled; feedback otherwise stays local.
 
 ## How BikeScout compares
 

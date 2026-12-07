@@ -157,6 +157,28 @@ class TestAppScript:
         assert feedback["scores_synced"] == 0
         assert any("Feedback saved locally" in message.value for message in at.success)
 
+    def test_ride_log_tab_deletes_selected_ride(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        ride_id = ride_log.save_ride(
+            prompt="30 km MTB loop near Trento",
+            briefing="Mission briefing",
+            result={"status": "Success", "info": {"distance_km": 30.0}},
+            location_name="Trento",
+            bike_type="mtb",
+        )
+
+        at = AppTest.from_file(str(APP_PATH))
+        at.session_state["workspace_tab_selector"] = "Ride Log"
+        at.run()
+
+        assert not at.exception
+        at.button(key=f"ride_log_delete_{ride_id}").click().run()
+
+        assert not at.exception
+        assert ride_log.get_ride(ride_id) is None
+        assert any("No planned rides yet" in m.value for m in at.markdown)
+        assert any("Ride deleted" in message.value for message in at.success)
+
     def test_missing_ors_key_disables_chat_and_actions(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         monkeypatch.delenv("ORS_API_KEY", raising=False)

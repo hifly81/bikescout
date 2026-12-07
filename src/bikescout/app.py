@@ -89,8 +89,11 @@ from bikescout.ride_log import (
     CONDITION_OPTIONS,
     FUELING_OPTIONS,
     ROUTE_FIT_OPTIONS,
+    delete_ride,
+    export_rides,
     get_feedback,
     get_ride,
+    get_ride_export,
     list_rides,
     mark_scores_synced,
     save_feedback,
@@ -1432,11 +1435,35 @@ def _render_ride_feedback_form(ride: dict[str, Any]) -> None:
         st.success("Feedback saved locally.")
 
 
+def _delete_ride_from_log(ride_id: int) -> None:
+    """Delete a ride from the local log and clear now-stale UI state."""
+    try:
+        deleted = delete_ride(ride_id)
+    except Exception as exc:  # noqa: BLE001 - surface storage failures in the UI
+        logger.warning("Ride log deletion failed: %s", exc)
+        st.session_state["ride_log_action_error"] = (
+            "The ride could not be deleted. Check the local data directory and retry."
+        )
+        return
+    if not deleted:
+        st.session_state["ride_log_action_error"] = "This ride no longer exists."
+        return
+    st.session_state.pop("ride_log_selector", None)
+    st.session_state.pop("ride_log_export_all", None)
+    st.session_state["ride_log_notice"] = "Ride deleted."
+
+
 def render_ride_log_tab() -> None:
     section_intro(
         "Ride Log",
         "Reopen a planned mission and record how the ride actually went.",
     )
+    action_error = st.session_state.pop("ride_log_action_error", None)
+    if action_error:
+        st.error(str(action_error))
+    notice = st.session_state.pop("ride_log_notice", None)
+    if notice:
+        st.success(str(notice))
     try:
         rides = list_rides()
     except Exception as exc:  # noqa: BLE001 - the page must still render
@@ -1469,6 +1496,47 @@ def render_ride_log_tab() -> None:
     st.caption(details)
 
     result = ride.get("result") or {}
+    ride_id = int(ride["id"])
+    export_ride_payload = get_ride_export(ride_id) or ride
+    export_col, archive_col, delete_col = st.columns([1.1, 1.1, 0.9])
+    with export_col:
+        st.download_button(
+            "Export this ride (JSON)",
+            data=json.dumps(export_ride_payload, indent=2, ensure_ascii=False, default=str),
+            file_name=f"bikescout-ride-{ride_id}.json",
+            mime="application/json",
+            key=f"ride_log_export_{ride_id}",
+        )
+    with archive_col:
+        archive = st.session_state.get("ride_log_export_all")
+        if archive:
+            st.download_button(
+                "Download all rides",
+                data=archive,
+                file_name="bikescout-rides.json",
+                mime="application/json",
+                key="ride_log_export_all_download",
+            )
+            if st.button("Rebuild archive", key="ride_log_rebuild_export"):
+                st.session_state.pop("ride_log_export_all", None)
+        else:
+            with st.popover("Export all rides"):
+                st.caption("Build a JSON archive of the saved log (up to 500 rides).")
+                if st.button("Prepare archive", key="ride_log_prepare_export"):
+                    st.session_state["ride_log_export_all"] = json.dumps(
+                        export_rides(), indent=2, ensure_ascii=False, default=str
+                    )
+    with delete_col:
+        with st.popover("Delete ride"):
+            st.warning("Delete this ride and its feedback? This cannot be undone.")
+            st.button(
+                "Confirm delete",
+                type="primary",
+                key=f"ride_log_delete_{ride_id}",
+                on_click=_delete_ride_from_log,
+                args=(ride_id,),
+            )
+
     if not isinstance(result, dict) or not result.get("info"):
         st.warning("This ride snapshot has no route details to display.")
     else:

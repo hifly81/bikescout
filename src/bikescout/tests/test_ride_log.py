@@ -154,3 +154,49 @@ def test_feedback_rejects_unknown_values() -> None:
             fueling="close",
             rating=6,
         )
+
+
+def test_delete_ride_removes_ride_and_feedback() -> None:
+    ride_id = ride_log.save_ride(prompt="Loop", briefing="Done", result=_result())
+    ride_log.save_feedback(
+        ride_id,
+        route_fit="matched",
+        conditions="as_forecast",
+        fueling="right",
+        rating=5,
+    )
+
+    assert ride_log.delete_ride(ride_id) is True
+    assert ride_log.get_ride(ride_id) is None
+    assert ride_log.get_feedback(ride_id) is None
+    assert ride_log.delete_ride(ride_id) is False
+
+
+def test_export_rides_includes_feedback_and_decoded_payload() -> None:
+    ride_id = ride_log.save_ride(
+        prompt="45 km gravel loop",
+        briefing="Mission briefing",
+        result=_result(),
+        location_name="Girona",
+        bike_type="gravel",
+    )
+    ride_log.save_feedback(
+        ride_id,
+        route_fit="close",
+        conditions="mixed",
+        fueling="close",
+        rating=4,
+    )
+
+    exported = ride_log.export_rides()
+    assert exported[0]["id"] == ride_id
+    assert exported[0]["location_name"] == "Girona"
+    assert exported[0]["warnings"] == ["Mud risk elevated"]
+    assert exported[0]["result"]["info"]["distance_km"] == pytest.approx(42.5)
+    assert exported[0]["feedback"]["rating"] == 4
+    assert "warnings_json" not in exported[0]
+    assert "result_json" not in exported[0]
+
+
+def test_get_ride_export_returns_none_for_missing_ride() -> None:
+    assert ride_log.get_ride_export(999_999) is None

@@ -766,6 +766,7 @@ def normalize_direction_bias(value) -> list[str]:
 
 def init_session_state() -> None:
     defaults = {
+        "auth_user": None,
         "messages": [],
         "mission_context": {},
         "mission_history": [],

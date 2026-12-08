@@ -301,6 +301,7 @@ def generate_tactical_response(
     model: LlamaChatModel,
     mission_context: dict[str, Any] | None = None,
     usage_sink: dict[str, int] | None = None,
+    rider_knowledge: str | None = None,
 ) -> str:
     json_schema = {
         "type": "json_object",
@@ -442,6 +443,14 @@ Reuse mission location unless user explicitly changes it.
 Reuse mission routing preferences unless user explicitly changes them.
 """
 
+    knowledge_block = ""
+    if rider_knowledge and rider_knowledge.strip():
+        knowledge_block = f"""
+=== RIDER KNOWLEDGE ===
+{rider_knowledge.strip()}
+Use these learned values only to fill gaps. Never override a value the user states explicitly.
+"""
+
     today = date.today()
     default_date = (today + timedelta(days=1)).isoformat()
     max_date = (today + timedelta(days=5)).isoformat()
@@ -496,6 +505,7 @@ Examples:
 - "make it exactly 60 km if possible" -> priority_mode "distance_first", distance_flex_percent 0
 
 {mission_block}
+{knowledge_block}
 """
 
     history = to_langchain_messages(messages_history, limit=6)

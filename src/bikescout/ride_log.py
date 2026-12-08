@@ -17,21 +17,25 @@
 """Persistent ride log for planned missions and post-ride feedback.
 
 The log is deliberately local-first: it uses the standard-library ``sqlite3``
-module and never contacts a remote service. The Langfuse correlation happens in
-``app_observability`` once a feedback row has been stored.
+module and never contacts a remote service. Every ride is scoped to a local
+account so the Ride Log and the rider knowledge derived from it stay private to
+that account. The Langfuse correlation happens in ``app_observability`` once a
+feedback row has been stored.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Mapping
 
-DB_PATH_ENV = "BIKESCOUT_RIDE_LOG_PATH"
-DEFAULT_DB_PATH = Path.home() / ".bikescout" / "ride_log.sqlite"
+from bikescout.local_db import (  # noqa: F401 - re-exported for tests and callers
+    DB_PATH_ENV,
+    DEFAULT_DB_PATH,
+    connect,
+    database_path,
+)
 
 ROUTE_FIT_SCORES = {
     "matched": 1.0,
@@ -41,65 +45,12 @@ ROUTE_FIT_SCORES = {
 ROUTE_FIT_OPTIONS = tuple(ROUTE_FIT_SCORES)
 CONDITION_OPTIONS = ("as_forecast", "mixed", "off")
 FUELING_OPTIONS = ("right", "close", "wrong")
-
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS rides (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    created_at TEXT NOT NULL,
-    trace_id TEXT,
-    session_id TEXT,
-    model TEXT,
-    prompt TEXT NOT NULL,
-    briefing TEXT,
-    location_name TEXT,
-    target_date TEXT,
-    bike_type TEXT,
-    route_mode TEXT,
-    distance_km REAL,
-    ascent_m REAL,
-    difficulty TEXT,
-    verdict TEXT,
-    warnings_json TEXT,
-    raw_args_json TEXT,
-    effective_args_json TEXT,
-    result_json TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS ride_feedback (
-    ride_id INTEGER PRIMARY KEY,
-    created_at TEXT NOT NULL,
-    route_fit TEXT NOT NULL,
-    conditions TEXT,
-    fueling TEXT,
-    rating INTEGER NOT NULL,
-    note TEXT,
-    verdict_accuracy REAL NOT NULL,
-    scores_synced INTEGER NOT NULL DEFAULT 0,
-    FOREIGN KEY (ride_id) REFERENCES rides(id) ON DELETE CASCADE
-);
-"""
-
-
-def database_path() -> Path:
-    """Return the configured SQLite path, allowing tests to isolate the log."""
-    override = os.getenv(DB_PATH_ENV, "").strip()
-    if override:
-        return Path(override).expanduser()
-    return DEFAULT_DB_PATH
+EFFORT_OPTIONS = ("too_easy", "right", "too_hard")
+DISTANCE_FIT_OPTIONS = ("too_short", "right", "too_long")
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-def _connect(path: Path | None = None) -> sqlite3.Connection:
-    db_path = path or database_path()
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(db_path, timeout=5)
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA foreign_keys = ON")
-    connection.executescript(_SCHEMA)
-    return connection
 
 
 def _json_dump(value: Any) -> str:
@@ -120,6 +71,7 @@ def save_ride(
     prompt: str,
     briefing: str,
     result: Mapping[str, Any],
+    user_id: int | None = None,
     raw_args: Mapping[str, Any] | None = None,
     effective_args: Mapping[str, Any] | None = None,
     trace_id: str | None = None,
@@ -132,7 +84,11 @@ def save_ride(
     verdict: str | None = None,
     warnings: Any = None,
 ) -> int:
-    """Store a planned ride and return its new row id."""
+    """Store a planned ride and return its new row id.
+
+    ``user_id`` scopes the ride to a local account. It stays optional only for
+    migrations and low-level tests; the Streamlit app always supplies it.
+    """
     info = result.get("info") or {}
     distance = info.get("distance_km") if isinstance(info, Mapping) else None
     ascent = info.get("ascent_m") if isinstance(info, Mapping) else None
@@ -145,18 +101,19 @@ def save_ride(
         else []
     )
 
-    connection = _connect()
+    connection = connect()
     try:
         cursor = connection.execute(
             """
             INSERT INTO rides (
-                created_at, trace_id, session_id, model, prompt, briefing,
+                user_id, created_at, trace_id, session_id, model, prompt, briefing,
                 location_name, target_date, bike_type, route_mode, distance_km,
                 ascent_m, difficulty, verdict, warnings_json, raw_args_json,
                 effective_args_json, result_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
+                user_id,
                 _now(),
                 trace_id,
                 session_id,
@@ -186,33 +143,42 @@ def save_ride(
         connection.close()
 
 
-def list_rides(limit: int = 30) -> list[dict[str, Any]]:
+def list_rides(limit: int = 30, user_id: int | None = None) -> list[dict[str, Any]]:
     """Return recent rides with a small summary and the feedback rating."""
-    connection = _connect()
+    query = """
+        SELECT
+            r.id, r.created_at, r.location_name, r.target_date, r.bike_type,
+            r.route_mode, r.distance_km, r.ascent_m, r.difficulty, r.verdict,
+            r.trace_id, f.rating AS user_rating
+        FROM rides AS r
+        LEFT JOIN ride_feedback AS f ON f.ride_id = r.id
+    """
+    params: list[Any] = []
+    if user_id is not None:
+        query += " WHERE r.user_id = ?"
+        params.append(user_id)
+    query += " ORDER BY r.id DESC LIMIT ?"
+    params.append(max(1, limit))
+
+    connection = connect()
     try:
-        rows = connection.execute(
-            """
-            SELECT
-                r.id, r.created_at, r.location_name, r.target_date, r.bike_type,
-                r.route_mode, r.distance_km, r.ascent_m, r.difficulty, r.verdict,
-                r.trace_id, f.rating AS user_rating
-            FROM rides AS r
-            LEFT JOIN ride_feedback AS f ON f.ride_id = r.id
-            ORDER BY r.id DESC
-            LIMIT ?
-            """,
-            (max(1, limit),),
-        ).fetchall()
+        rows = connection.execute(query, params).fetchall()
         return [dict(row) for row in rows]
     finally:
         connection.close()
 
 
-def get_ride(ride_id: int) -> dict[str, Any] | None:
+def get_ride(ride_id: int, user_id: int | None = None) -> dict[str, Any] | None:
     """Return one stored ride, including the decoded result payload."""
-    connection = _connect()
+    connection = connect()
     try:
-        row = connection.execute("SELECT * FROM rides WHERE id = ?", (ride_id,)).fetchone()
+        if user_id is None:
+            row = connection.execute("SELECT * FROM rides WHERE id = ?", (ride_id,)).fetchone()
+        else:
+            row = connection.execute(
+                "SELECT * FROM rides WHERE id = ? AND user_id = ?",
+                (ride_id, user_id),
+            ).fetchone()
         if row is None:
             return None
         return _decode_ride_row(row)
@@ -233,27 +199,44 @@ def save_feedback(
     fueling: str | None,
     rating: int,
     note: str | None = None,
+    effort: str | None = None,
+    distance_fit: str | None = None,
+    user_id: int | None = None,
 ) -> dict[str, Any]:
     """Insert or replace post-ride feedback and compute the accuracy score."""
     if route_fit not in ROUTE_FIT_SCORES:
         raise ValueError(f"Unknown route fit value: {route_fit}")
+    if effort is not None and effort not in EFFORT_OPTIONS:
+        raise ValueError(f"Unknown effort value: {effort}")
+    if distance_fit is not None and distance_fit not in DISTANCE_FIT_OPTIONS:
+        raise ValueError(f"Unknown distance fit value: {distance_fit}")
     if not 1 <= int(rating) <= 5:
         raise ValueError("Rating must be between 1 and 5")
 
     accuracy = verdict_accuracy_for_route_fit(route_fit)
-    connection = _connect()
+    connection = connect()
     try:
+        if user_id is not None:
+            owned = connection.execute(
+                "SELECT 1 FROM rides WHERE id = ? AND user_id = ?",
+                (ride_id, user_id),
+            ).fetchone()
+            if owned is None:
+                raise ValueError("Ride does not belong to this user")
+
         connection.execute(
             """
             INSERT INTO ride_feedback (
-                ride_id, created_at, route_fit, conditions, fueling, rating,
-                note, verdict_accuracy, scores_synced
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
+                ride_id, created_at, route_fit, conditions, fueling, effort,
+                distance_fit, rating, note, verdict_accuracy, scores_synced
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
             ON CONFLICT(ride_id) DO UPDATE SET
                 created_at = excluded.created_at,
                 route_fit = excluded.route_fit,
                 conditions = excluded.conditions,
                 fueling = excluded.fueling,
+                effort = excluded.effort,
+                distance_fit = excluded.distance_fit,
                 rating = excluded.rating,
                 note = excluded.note,
                 verdict_accuracy = excluded.verdict_accuracy,
@@ -265,6 +248,8 @@ def save_feedback(
                 route_fit,
                 conditions,
                 fueling,
+                effort,
+                distance_fit,
                 int(rating),
                 note or None,
                 accuracy,
@@ -281,22 +266,40 @@ def save_feedback(
         connection.close()
 
 
-def get_feedback(ride_id: int) -> dict[str, Any] | None:
-    """Return stored feedback for a ride, if any."""
-    connection = _connect()
+def get_feedback(ride_id: int, user_id: int | None = None) -> dict[str, Any] | None:
+    """Return stored feedback for a ride, if any, optionally scoped to a user."""
+    connection = connect()
     try:
-        row = connection.execute(
-            "SELECT * FROM ride_feedback WHERE ride_id = ?", (ride_id,)
-        ).fetchone()
+        if user_id is None:
+            row = connection.execute(
+                "SELECT * FROM ride_feedback WHERE ride_id = ?", (ride_id,)
+            ).fetchone()
+        else:
+            row = connection.execute(
+                """
+                SELECT f.*
+                FROM ride_feedback AS f
+                JOIN rides AS r ON r.id = f.ride_id
+                WHERE f.ride_id = ? AND r.user_id = ?
+                """,
+                (ride_id, user_id),
+            ).fetchone()
         return dict(row) if row is not None else None
     finally:
         connection.close()
 
 
-def mark_scores_synced(ride_id: int, synced: bool = True) -> None:
+def mark_scores_synced(ride_id: int, synced: bool = True, user_id: int | None = None) -> None:
     """Record whether the Langfuse scores were attached successfully."""
-    connection = _connect()
+    connection = connect()
     try:
+        if user_id is not None:
+            owned = connection.execute(
+                "SELECT 1 FROM rides WHERE id = ? AND user_id = ?",
+                (ride_id, user_id),
+            ).fetchone()
+            if owned is None:
+                return
         connection.execute(
             "UPDATE ride_feedback SET scores_synced = ? WHERE ride_id = ?",
             (1 if synced else 0, ride_id),
@@ -306,13 +309,35 @@ def mark_scores_synced(ride_id: int, synced: bool = True) -> None:
         connection.close()
 
 
-def delete_ride(ride_id: int) -> bool:
-    """Delete a stored ride and its feedback."""
-    connection = _connect()
+def delete_ride(ride_id: int, user_id: int | None = None) -> bool:
+    """Delete a stored ride and its feedback, optionally scoped to a user."""
+    connection = connect()
     try:
-        cursor = connection.execute("DELETE FROM rides WHERE id = ?", (ride_id,))
+        if user_id is None:
+            cursor = connection.execute("DELETE FROM rides WHERE id = ?", (ride_id,))
+        else:
+            cursor = connection.execute(
+                "DELETE FROM rides WHERE id = ? AND user_id = ?",
+                (ride_id, user_id),
+            )
         connection.commit()
         return cursor.rowcount > 0
+    finally:
+        connection.close()
+
+
+def purge_unowned_rides() -> int:
+    """Delete rides created before local accounts existed and return the count.
+
+    The first account creation calls this so a fresh account never inherits
+    another person's ride history. Feedback rows follow through ``ON DELETE
+    CASCADE``.
+    """
+    connection = connect()
+    try:
+        cursor = connection.execute("DELETE FROM rides WHERE user_id IS NULL")
+        connection.commit()
+        return cursor.rowcount
     finally:
         connection.close()
 
@@ -326,25 +351,30 @@ def _decode_ride_row(row: sqlite3.Row) -> dict[str, Any]:
     return ride
 
 
-def get_ride_export(ride_id: int) -> dict[str, Any] | None:
+def get_ride_export(ride_id: int, user_id: int | None = None) -> dict[str, Any] | None:
     """Return one ride with feedback, suitable for JSON export."""
-    ride = get_ride(ride_id)
+    ride = get_ride(ride_id, user_id=user_id)
     if ride is None:
         return None
-    feedback = get_feedback(ride_id)
+    feedback = get_feedback(ride_id, user_id=user_id)
     if feedback is not None:
         ride["feedback"] = feedback
     return ride
 
 
-def export_rides(limit: int = 500) -> list[dict[str, Any]]:
+def export_rides(limit: int = 500, user_id: int | None = None) -> list[dict[str, Any]]:
     """Return recent rides with decoded payloads and feedback for export."""
-    connection = _connect()
+    query = "SELECT * FROM rides"
+    params: list[Any] = []
+    if user_id is not None:
+        query += " WHERE user_id = ?"
+        params.append(user_id)
+    query += " ORDER BY id DESC LIMIT ?"
+    params.append(max(1, limit))
+
+    connection = connect()
     try:
-        rows = connection.execute(
-            "SELECT * FROM rides ORDER BY id DESC LIMIT ?",
-            (max(1, limit),),
-        ).fetchall()
+        rows = connection.execute(query, params).fetchall()
         ride_ids = [int(row["id"]) for row in rows]
         feedback_by_id: dict[int, dict[str, Any]] = {}
         if ride_ids:

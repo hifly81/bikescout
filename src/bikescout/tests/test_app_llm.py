@@ -175,6 +175,18 @@ class TestGenerateTacticalResponse:
         assert "ACTIVE MISSION" in system
         assert '"location_name": "Trento"' in system
 
+    def test_rider_knowledge_is_included_and_explicit_requests_win(self):
+        llm = StubLlama("{}")
+        generate_tactical_response(
+            [],
+            _model(llm),
+            rider_knowledge="- Preferred difficulty: 3/5",
+        )
+        system = llm.calls[0]["messages"][0]["content"]
+        assert "RIDER KNOWLEDGE" in system
+        assert "- Preferred difficulty: 3/5" in system
+        assert "Never override a value the user states explicitly" in system
+
     def test_excludes_placeholder_assistant_messages(self):
         llm = StubLlama("{}")
         messages = [

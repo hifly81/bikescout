@@ -1,0 +1,222 @@
+# BikeScout - Tactical Intelligence for Cyclists
+# Copyright (C) 2026 hifly81 (https://github.com/hifly81/bikescout)
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+from __future__ import annotations
+
+from typing import Any
+
+from bikescout import auth, ride_log, user_knowledge
+
+
+def _ride(
+    user_id: int,
+    *,
+    difficulty: str | None = None,
+    bike_type: str = "mtb",
+    raw_args: dict[str, Any] | None = None,
+) -> int:
+    info: dict[str, Any] = {"distance_km": 30.0}
+    if difficulty is not None:
+        info["difficulty"] = difficulty
+    return ride_log.save_ride(
+        user_id=user_id,
+        prompt="Test ride",
+        briefing="Briefing",
+        result={"status": "Success", "info": info},
+        bike_type=bike_type,
+        raw_args=raw_args,
+    )
+
+
+def _feedback(
+    ride_id: int,
+    *,
+    user_id: int,
+    effort: str | None = None,
+    distance_fit: str | None = None,
+    conditions: str | None = None,
+    fueling: str | None = None,
+) -> None:
+    ride_log.save_feedback(
+        ride_id,
+        user_id=user_id,
+        route_fit="matched",
+        conditions=conditions or "as_forecast",
+        fueling=fueling or "right",
+        effort=effort,
+        distance_fit=distance_fit,
+        rating=4,
+    )
+
+
+def test_new_account_has_no_learned_values() -> None:
+    user = auth.create_user("rider", "password123")
+
+    knowledge = user_knowledge.compute_user_knowledge(user["id"])
+
+    assert knowledge.enabled is True
+    assert knowledge.entries == {}
+    assert knowledge.as_prompt_block() is None
+
+
+def test_complexity_learns_from_effort_feedback() -> None:
+    user = auth.create_user("rider", "password123")
+    for _ in range(2):
+        ride_id = _ride(user["id"], difficulty="Hard")
+        _feedback(ride_id, user_id=user["id"], effort="too_hard")
+
+    knowledge = user_knowledge.compute_user_knowledge(user["id"])
+
+    assert knowledge.value("complexity") == 3
+    assert knowledge.entries["complexity"].sample_size == 2
+
+
+def test_distance_tolerance_learns_from_distance_fit() -> None:
+    user = auth.create_user("rider", "password123")
+    for fit in ("right", "too_long", "too_long"):
+        ride_id = _ride(user["id"])
+        _feedback(ride_id, user_id=user["id"], distance_fit=fit)
+
+    knowledge = user_knowledge.compute_user_knowledge(user["id"])
+
+    assert knowledge.value("distance_flex_percent") == 13
+
+
+def test_fitness_level_learns_from_effort_and_distance_signals() -> None:
+    user = auth.create_user("rider", "password123")
+    for _ in range(2):
+        ride_id = _ride(user["id"])
+        _feedback(ride_id, user_id=user["id"], effort="too_easy", distance_fit="too_short")
+
+    knowledge = user_knowledge.compute_user_knowledge(user["id"])
+
+    assert knowledge.value("fitness_level") == "pro"
+
+
+def test_sweat_rate_uses_median_and_fueling_adjustment() -> None:
+    user = auth.create_user("rider", "password123")
+    for rate in (900.0, 1000.0):
+        ride_id = _ride(user["id"], raw_args={"sweat_rate_ml_per_hour": rate})
+        _feedback(ride_id, user_id=user["id"], fueling="wrong")
+
+    knowledge = user_knowledge.compute_user_knowledge(user["id"])
+
+    assert knowledge.value("sweat_rate_ml_per_hour") == 1050
+
+
+def test_mud_sensitivity_learns_from_off_road_conditions() -> None:
+    user = auth.create_user("rider", "password123")
+    for _ in range(2):
+        ride_id = _ride(user["id"], bike_type="mtb")
+        _feedback(ride_id, user_id=user["id"], conditions="off")
+
+    knowledge = user_knowledge.compute_user_knowledge(user["id"])
+
+    assert knowledge.value("mud_sensitivity") == "high"
+
+
+def test_mud_sensitivity_ignores_road_rides() -> None:
+    user = auth.create_user("rider", "password123")
+    for _ in range(2):
+        ride_id = _ride(user["id"], bike_type="road")
+        _feedback(ride_id, user_id=user["id"], conditions="off")
+
+    knowledge = user_knowledge.compute_user_knowledge(user["id"])
+
+    assert "mud_sensitivity" not in knowledge.entries
+
+
+def test_knowledge_is_scoped_to_the_owner() -> None:
+    first = auth.create_user("first", "password123")
+    second = auth.create_user("second", "password123")
+    for _ in range(2):
+        ride_id = _ride(first["id"], difficulty="Hard")
+        _feedback(ride_id, user_id=first["id"], effort="too_hard")
+
+    assert user_knowledge.compute_user_knowledge(first["id"]).value("complexity") == 3
+    assert user_knowledge.compute_user_knowledge(second["id"]).entries == {}
+
+
+def test_reset_ignores_feedback_saved_before_the_reset() -> None:
+    user = auth.create_user("rider", "password123")
+    for _ in range(2):
+        ride_id = _ride(user["id"], difficulty="Hard")
+        _feedback(ride_id, user_id=user["id"], effort="too_hard")
+
+    assert user_knowledge.compute_user_knowledge(user["id"]).value("complexity") == 3
+    assert auth.reset_user_knowledge(user["id"]) is True
+
+    knowledge = user_knowledge.compute_user_knowledge(user["id"])
+
+    assert knowledge.entries == {}
+
+
+def test_disabled_calibration_keeps_values_but_skips_prompt() -> None:
+    user = auth.create_user("rider", "password123")
+    for _ in range(2):
+        ride_id = _ride(user["id"], difficulty="Hard")
+        _feedback(ride_id, user_id=user["id"], effort="too_hard")
+    auth.set_user_knowledge_enabled(user["id"], False)
+
+    knowledge = user_knowledge.compute_user_knowledge(user["id"])
+
+    assert knowledge.enabled is False
+    assert knowledge.value("complexity") == 3
+    assert knowledge.active_value("complexity") is None
+    assert knowledge.as_prompt_block() is None
+    merged, applied = user_knowledge.apply_knowledge_defaults({}, knowledge)
+    assert merged == {}
+    assert applied == []
+
+
+def test_apply_defaults_only_fills_absent_arguments() -> None:
+    entry = user_knowledge.KnowledgeEntry(
+        label="Preferred difficulty", value=4, rationale="test", sample_size=3
+    )
+    knowledge = user_knowledge.RiderKnowledge(
+        enabled=True,
+        sample_size=3,
+        entries={"complexity": entry},
+    )
+
+    merged, applied = user_knowledge.apply_knowledge_defaults({}, knowledge)
+    assert merged["complexity"] == 4
+    assert applied == ["complexity"]
+
+    merged, applied = user_knowledge.apply_knowledge_defaults({"complexity": 2}, knowledge)
+    assert merged["complexity"] == 2
+    assert applied == []
+
+    merged, applied = user_knowledge.apply_knowledge_defaults(
+        {}, knowledge, protected=("complexity",)
+    )
+    assert "complexity" not in merged
+    assert applied == []
+
+
+def test_prompt_block_states_that_explicit_requests_win() -> None:
+    entry = user_knowledge.KnowledgeEntry(
+        label="Distance tolerance", value=15, rationale="test", sample_size=3
+    )
+    knowledge = user_knowledge.RiderKnowledge(
+        enabled=True, sample_size=3, entries={"distance_flex_percent": entry}
+    )
+
+    block = knowledge.as_prompt_block()
+
+    assert block is not None
+    assert "explicit request" in block.lower()
+    assert "15%" in block

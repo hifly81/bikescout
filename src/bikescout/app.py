@@ -27,6 +27,7 @@ import streamlit as st
 
 import bikescout.mcp_server as mcp_server_module
 from bikescout.app_diagnostics import log_advisories, log_payload
+from bikescout.auth import authenticate, create_user
 from bikescout.app_helpers import (
     append_mission_summary,
     apply_text_overrides,
@@ -34,6 +35,7 @@ from bikescout.app_helpers import (
     difficulty_to_waypoints,
     ext_cast,
     extract_avoid_urban_from_text,
+    extract_complexity_from_text,
     extract_direction_bias_from_text,
     extract_distance_flex_from_text,
     extract_distance_km_from_text,
@@ -73,6 +75,7 @@ from bikescout.app_ui_helpers import (
     inject_global_styles,
     metric_card,
     render_empty_state,
+    render_rider_knowledge_panel,
     render_route_results,
     render_rider_profile_fields,
     reset_climb_profile_state,
@@ -87,6 +90,8 @@ from bikescout.mcp_server import (
 )
 from bikescout.ride_log import (
     CONDITION_OPTIONS,
+    DISTANCE_FIT_OPTIONS,
+    EFFORT_OPTIONS,
     FUELING_OPTIONS,
     ROUTE_FIT_OPTIONS,
     delete_ride,
@@ -104,6 +109,7 @@ from bikescout.tools.bike_setup import (
     default_rim_internal_width_mm,
     default_tire_width_mm,
 )
+from bikescout.user_knowledge import compute_user_knowledge
 
 
 st.set_page_config(
@@ -117,6 +123,114 @@ st.set_page_config(
 ORS_KEY_REQUIRED_MESSAGE = "OpenRouteService key is not set. Add it in the sidebar or set ORS_API_KEY in the local .env file."
 
 logger = logging.getLogger(__name__)
+
+_USER_SCOPED_SESSION_KEYS = (
+    "messages",
+    "mission_context",
+    "mission_history",
+    "last_location_query",
+    "last_raw_distance",
+    "pending_tab_redirect",
+    "pending_chat_prompt",
+    "pending_chat_hidden",
+    "pending_plan_request",
+    "langfuse_session_id",
+    "rider_profile",
+    "ride_log_selector",
+    "ride_log_export_all",
+    "ride_log_notice",
+    "ride_log_action_error",
+)
+
+
+def _current_user() -> dict[str, Any] | None:
+    """Return the authenticated account stored in session state, if any."""
+    user = st.session_state.get("auth_user")
+    if isinstance(user, dict) and int(user.get("id") or 0) > 0:
+        return user
+    return None
+
+
+def _current_user_id() -> int:
+    """Return the authenticated account id, or 0 when no one is signed in."""
+    user = _current_user()
+    return int(user["id"]) if user is not None else 0
+
+
+def _render_auth_screen() -> None:
+    """Render the local sign-in and account-creation forms."""
+    st.markdown("## BikeScout")
+    st.caption(
+        "Local account. Credentials and ride history stay on this machine in the Ride Log database."
+    )
+    sign_in_tab, create_tab = st.tabs(["Sign in", "Create account"])
+
+    with sign_in_tab:
+        with st.form("auth_sign_in_form"):
+            username = st.text_input("Username", key="auth_sign_in_username")
+            password = st.text_input("Password", type="password", key="auth_sign_in_password")
+            submitted = st.form_submit_button("Sign in", type="primary")
+        if submitted:
+            user = authenticate(username, password)
+            if user is None:
+                st.error("Invalid username or password.")
+            else:
+                st.session_state["auth_user"] = user
+                st.rerun()
+
+    with create_tab:
+        st.caption(
+            "Creating the first account on this device removes rides saved before accounts existed."
+        )
+        with st.form("auth_create_account_form"):
+            username = st.text_input(
+                "Username",
+                key="auth_create_username",
+                help="3-32 characters: letters, numbers, dot, dash or underscore.",
+            )
+            password = st.text_input(
+                "Password",
+                type="password",
+                key="auth_create_password",
+                help="At least 8 characters.",
+            )
+            confirm = st.text_input("Confirm password", type="password", key="auth_create_confirm")
+            submitted = st.form_submit_button("Create account", type="primary")
+        if submitted:
+            if password != confirm:
+                st.error("Passwords do not match.")
+            else:
+                try:
+                    user = create_user(username, password)
+                except ValueError as exc:
+                    st.error(str(exc))
+                else:
+                    st.session_state["auth_user"] = user
+                    st.rerun()
+
+
+def _require_auth() -> dict[str, Any]:
+    """Stop the app at the sign-in screen until a local account is active."""
+    user = _current_user()
+    if user is not None:
+        return user
+    _render_auth_screen()
+    st.stop()
+    raise RuntimeError("Authentication is required")
+
+
+def _sign_out() -> None:
+    """Clear the active account and every user-scoped session key."""
+    for raw_key in list(st.session_state.keys()):
+        key = str(raw_key)
+        if (
+            key == "auth_user"
+            or key in _USER_SCOPED_SESSION_KEYS
+            or key.startswith(("auth_", "ride_feedback_", "ride_log_", "rider_profile_"))
+        ):
+            st.session_state.pop(key, None)
+    st.session_state["auth_user"] = None
+    st.rerun()
 
 
 def _gonogo_surface_for_bike(
@@ -170,8 +284,13 @@ def _persist_ride(
     route_mode: str | None = None,
 ) -> None:
     """Store a planned ride without letting persistence failures break planning."""
+    user_id = _current_user_id()
+    if not user_id:
+        logger.warning("Ride log persistence skipped: no authenticated account.")
+        return
     try:
         save_ride(
+            user_id=user_id,
             prompt=prompt,
             briefing=briefing,
             result=result,
@@ -317,6 +436,7 @@ def render_chat_tab(llm: LlamaChatModel | None, model_name: str = "unknown") -> 
         st.markdown(prompt)
 
     llm_messages = list(st.session_state["messages"])
+    rider_knowledge = compute_user_knowledge(_current_user_id())
 
     with st.chat_message("assistant"):
         with turn_trace(
@@ -337,6 +457,7 @@ def render_chat_tab(llm: LlamaChatModel | None, model_name: str = "unknown") -> 
                     llm,
                     mission_context=st.session_state.get("mission_context"),
                     usage_sink=usage_sink,
+                    rider_knowledge=rider_knowledge.as_prompt_block(),
                 )
                 generation.output = raw_output
                 generation.usage = usage_sink or None
@@ -572,6 +693,8 @@ def process_local_mcp_request(
             tool_data = data.get("tool") or {}
             args = tool_data.get("args") or {}
             raw_args = dict(args)
+            knowledge = compute_user_knowledge(_current_user_id())
+            fresh_mission = not bool(st.session_state.get("mission_context"))
 
             # User-friendly date guard: catch invalid/too-far dates even when model set can_execute=false.
             raw_target_date = args.get("target_date") or args.get("gonogo_target_date")
@@ -628,7 +751,10 @@ def process_local_mcp_request(
             if parsed_prefer_rural and "prefer_rural" not in args:
                 args["prefer_rural"] = True
 
-            if "distance_flex_percent" not in args:
+            knowledge_flex = knowledge.active_value("distance_flex_percent")
+            if parsed_priority_mode is None and fresh_mission and knowledge_flex is not None:
+                args["distance_flex_percent"] = knowledge_flex
+            elif "distance_flex_percent" not in args:
                 args["distance_flex_percent"] = parsed_flex_percent
 
             if parsed_priority_mode and not args.get("priority_mode"):
@@ -685,6 +811,14 @@ def process_local_mcp_request(
                 raw_distance = raw_distance / 1000
 
             args = apply_text_overrides(args, user_input)
+
+            knowledge_complexity = knowledge.active_value("complexity")
+            if (
+                fresh_mission
+                and extract_complexity_from_text(user_input) is None
+                and knowledge_complexity is not None
+            ):
+                args["complexity"] = knowledge_complexity
 
             final_bike, is_ebike = normalize_bike_type(args.get("bike_type"))
             complexity_val = clamp_complexity(args.get("complexity", 3))
@@ -1329,20 +1463,33 @@ def _feedback_option_label(options: dict[str, str], value: Any) -> str:
 
 def _render_ride_feedback_form(ride: dict[str, Any]) -> None:
     ride_id = int(ride["id"])
-    existing = get_feedback(ride_id)
+    user_id = _current_user_id()
+    existing = get_feedback(ride_id, user_id=user_id)
     route_fit_labels = {"matched": "On target", "close": "Close enough", "missed": "Missed"}
     condition_labels = {"as_forecast": "As forecast", "mixed": "Mixed", "off": "Off"}
     fueling_labels = {"right": "Right", "close": "Close", "wrong": "Wrong"}
+    effort_labels = {"too_easy": "Too easy", "right": "Right", "too_hard": "Too hard"}
+    distance_labels = {"too_short": "Too short", "right": "Right", "too_long": "Too long"}
 
     st.markdown("### Post-ride feedback")
     if existing:
+        saved_parts = [
+            f"route fit **{_feedback_option_label(route_fit_labels, existing.get('route_fit'))}**",
+            f"conditions **{_feedback_option_label(condition_labels, existing.get('conditions'))}**",
+            f"fueling **{_feedback_option_label(fueling_labels, existing.get('fueling'))}**",
+        ]
+        if existing.get("effort"):
+            saved_parts.append(
+                f"effort **{_feedback_option_label(effort_labels, existing.get('effort'))}**"
+            )
+        if existing.get("distance_fit"):
+            saved_parts.append(
+                "distance "
+                f"**{_feedback_option_label(distance_labels, existing.get('distance_fit'))}**"
+            )
+        saved_parts.append(f"rating **{existing.get('rating')}/5**")
         st.info(
-            "Saved "
-            f"{str(existing.get('created_at') or '')[:10]}: route fit "
-            f"**{_feedback_option_label(route_fit_labels, existing.get('route_fit'))}**, "
-            f"conditions **{_feedback_option_label(condition_labels, existing.get('conditions'))}**, "
-            f"fueling **{_feedback_option_label(fueling_labels, existing.get('fueling'))}**, "
-            f"rating **{existing.get('rating')}/5**."
+            f"Saved {str(existing.get('created_at') or '')[:10]}: " + ", ".join(saved_parts) + "."
         )
         if existing.get("scores_synced"):
             st.caption("Verdict accuracy and rating are linked to the original planner trace.")
@@ -1352,8 +1499,8 @@ def _render_ride_feedback_form(ride: dict[str, Any]) -> None:
             st.caption("Saved locally. This ride has no linked planner trace.")
 
     with st.form(f"ride_feedback_form_{ride_id}"):
-        columns = st.columns(3)
-        with columns[0]:
+        first_row = st.columns(3)
+        with first_row[0]:
             route_fit = cast(
                 str | None,
                 st.segmented_control(
@@ -1364,7 +1511,31 @@ def _render_ride_feedback_form(ride: dict[str, Any]) -> None:
                     key=f"ride_feedback_route_fit_{ride_id}",
                 ),
             )
-        with columns[1]:
+        with first_row[1]:
+            effort = cast(
+                str | None,
+                st.segmented_control(
+                    "Effort",
+                    options=list(EFFORT_OPTIONS),
+                    format_func=lambda value: _feedback_option_label(effort_labels, value),
+                    default=existing.get("effort") if existing else None,
+                    key=f"ride_feedback_effort_{ride_id}",
+                ),
+            )
+        with first_row[2]:
+            distance_fit = cast(
+                str | None,
+                st.segmented_control(
+                    "Distance",
+                    options=list(DISTANCE_FIT_OPTIONS),
+                    format_func=lambda value: _feedback_option_label(distance_labels, value),
+                    default=existing.get("distance_fit") if existing else None,
+                    key=f"ride_feedback_distance_{ride_id}",
+                ),
+            )
+
+        second_row = st.columns(2)
+        with second_row[0]:
             conditions = cast(
                 str | None,
                 st.segmented_control(
@@ -1375,7 +1546,7 @@ def _render_ride_feedback_form(ride: dict[str, Any]) -> None:
                     key=f"ride_feedback_conditions_{ride_id}",
                 ),
             )
-        with columns[2]:
+        with second_row[1]:
             fueling = cast(
                 str | None,
                 st.segmented_control(
@@ -1405,16 +1576,26 @@ def _render_ride_feedback_form(ride: dict[str, Any]) -> None:
 
     if not submitted:
         return
-    if not route_fit or not conditions or not fueling or rating_selection is None:
-        st.warning("Choose all three answers and a star rating before saving.")
+    if (
+        not route_fit
+        or not effort
+        or not distance_fit
+        or not conditions
+        or not fueling
+        or rating_selection is None
+    ):
+        st.warning("Choose all five answers and a star rating before saving.")
         return
 
     try:
         feedback = save_feedback(
             ride_id,
+            user_id=user_id,
             route_fit=route_fit,
             conditions=conditions,
             fueling=fueling,
+            effort=effort,
+            distance_fit=distance_fit,
             rating=int(rating_selection) + 1,
             note=note.strip() or None,
         )
@@ -1429,7 +1610,7 @@ def _render_ride_feedback_form(ride: dict[str, Any]) -> None:
         user_rating=int(feedback["rating"]),
     )
     if synced:
-        mark_scores_synced(ride_id, True)
+        mark_scores_synced(ride_id, True, user_id=user_id)
         st.success("Feedback saved and linked to the original planner trace.")
     else:
         st.success("Feedback saved locally.")
@@ -1438,7 +1619,7 @@ def _render_ride_feedback_form(ride: dict[str, Any]) -> None:
 def _delete_ride_from_log(ride_id: int) -> None:
     """Delete a ride from the local log and clear now-stale UI state."""
     try:
-        deleted = delete_ride(ride_id)
+        deleted = delete_ride(ride_id, user_id=_current_user_id())
     except Exception as exc:  # noqa: BLE001 - surface storage failures in the UI
         logger.warning("Ride log deletion failed: %s", exc)
         st.session_state["ride_log_action_error"] = (
@@ -1464,8 +1645,9 @@ def render_ride_log_tab() -> None:
     notice = st.session_state.pop("ride_log_notice", None)
     if notice:
         st.success(str(notice))
+    user_id = _current_user_id()
     try:
-        rides = list_rides()
+        rides = list_rides(user_id=user_id)
     except Exception as exc:  # noqa: BLE001 - the page must still render
         logger.warning("Ride log could not be read: %s", exc)
         st.error("The ride log could not be opened. Check the local data directory and retry.")
@@ -1480,7 +1662,7 @@ def render_ride_log_tab() -> None:
 
     labels = {_ride_label(ride): int(ride["id"]) for ride in rides}
     selected_label = st.selectbox("Saved ride", options=list(labels), key="ride_log_selector")
-    ride = get_ride(labels[str(selected_label)])
+    ride = get_ride(labels[str(selected_label)], user_id=user_id)
     if ride is None:
         st.warning("This ride is no longer available. Select another saved ride.")
         return
@@ -1497,7 +1679,7 @@ def render_ride_log_tab() -> None:
 
     result = ride.get("result") or {}
     ride_id = int(ride["id"])
-    export_ride_payload = get_ride_export(ride_id) or ride
+    export_ride_payload = get_ride_export(ride_id, user_id=user_id) or ride
     export_col, archive_col, delete_col = st.columns([1.1, 1.1, 0.9])
     with export_col:
         st.download_button(
@@ -1524,7 +1706,10 @@ def render_ride_log_tab() -> None:
                 st.caption("Build a JSON archive of the saved log (up to 500 rides).")
                 if st.button("Prepare archive", key="ride_log_prepare_export"):
                     st.session_state["ride_log_export_all"] = json.dumps(
-                        export_rides(), indent=2, ensure_ascii=False, default=str
+                        export_rides(user_id=user_id),
+                        indent=2,
+                        ensure_ascii=False,
+                        default=str,
                     )
     with delete_col:
         with st.popover("Delete ride"):
@@ -1756,7 +1941,15 @@ def main() -> None:
     inject_global_styles()
     inject_component_styles()
 
+    user = _require_auth()
+
     selected_model_name, n_layers = render_sidebar()
+    with st.sidebar:
+        st.divider()
+        st.caption(f"Signed in as {user['username']}")
+        if st.button("Sign out", key="auth_sign_out"):
+            _sign_out()
+    render_rider_knowledge_panel(user)
     _sync_ors_api_key_from_ui()
     llm = (
         load_llm(selected_model_name, n_layers)

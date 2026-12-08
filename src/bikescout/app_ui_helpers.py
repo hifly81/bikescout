@@ -20,7 +20,7 @@ import html
 import os
 import re
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Mapping, cast
 
 import streamlit as st
 from huggingface_hub import HfApi, hf_hub_download
@@ -40,8 +40,14 @@ from bikescout.app_llm import (
     load_custom_model_config,
     save_custom_model_config,
 )
+from bikescout.auth import reset_user_knowledge, set_user_knowledge_enabled
 from bikescout.tools.gonogo import explain_verdict
 from bikescout.tools.terrain import CLIMB_PROFILE_MIN_LENGTH_M
+from bikescout.user_knowledge import (
+    KNOWLEDGE_KEYS,
+    compute_user_knowledge,
+    format_knowledge_value,
+)
 
 
 def normalize_tire_setup(details: Any) -> dict[str, Any]:
@@ -1089,6 +1095,46 @@ def render_rider_profile_fields(*, show_heading: bool = True) -> None:
         profile["sweat_rate_ml_per_hour"] = measured_rate or None
 
     st.session_state["rider_profile"] = profile
+
+
+def render_rider_knowledge_panel(user: Mapping[str, Any]) -> None:
+    """Show learned calibration for the signed-in account with controls."""
+    user_id = int(user.get("id") or 0)
+    if user_id <= 0:
+        return
+
+    knowledge = compute_user_knowledge(user_id)
+    with st.sidebar.expander("Rider knowledge", expanded=False):
+        st.caption(
+            "Learned from your Ride Log feedback. It only fills defaults; explicit "
+            "requests in the planner always win."
+        )
+        if not knowledge.entries:
+            st.info("Add post-ride feedback in Ride Log to start calibration.")
+        else:
+            if not knowledge.enabled:
+                st.caption("Calibration is paused. Learned values are kept but not used.")
+            for key in KNOWLEDGE_KEYS:
+                entry = knowledge.entries.get(key)
+                if entry is None:
+                    continue
+                st.markdown(f"**{entry.label}**: {format_knowledge_value(key, entry.value)}")
+                st.caption(entry.rationale)
+
+        enabled = st.toggle(
+            "Use learned calibration",
+            value=knowledge.enabled,
+            key=f"knowledge_enabled_toggle_{user_id}",
+        )
+        if enabled != knowledge.enabled:
+            set_user_knowledge_enabled(user_id, enabled)
+            st.rerun()
+
+        if knowledge.entries and st.button(
+            "Reset learned knowledge", key=f"knowledge_reset_{user_id}"
+        ):
+            reset_user_knowledge(user_id)
+            st.rerun()
 
 
 def render_sidebar() -> tuple[str, int]:

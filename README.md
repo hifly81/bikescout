@@ -68,6 +68,8 @@ uv sync --extra test --extra dev
 uv run streamlit run src/bikescout/app.py
 ```
 
+On first launch the app asks you to create a local account; the Ride Log and rider knowledge are scoped to that account and stay on your machine.
+
 Full setup, Docker, local GGUF models and client-specific configs: **[BikeScout documentation](https://hifly81.github.io/bikescout/documentation/index.html)**.
 
 ## What a mission looks like
@@ -123,9 +125,13 @@ BikeScout handles multi-step requests. It combines real-time data with cycling-s
 ### Post-ride analysis and terrain truth
 * *"Analyze my ride from 2026-04-12. Compare my average speed with the mud risk at that time and tell me whether the terrain conditions explain the slow pace."*
 
-### Ride Log
+### Local accounts and Ride Log
 
-Successful guided and chat missions are stored locally in `~/.bikescout/ride_log.sqlite`. Open the **Ride Log** tab to reopen a saved route, rate how well it matched, record post-ride feedback, export the snapshot as JSON, or delete it with confirmation. Chat Planner feedback is linked to the original Langfuse trace when tracing is enabled; feedback otherwise stays local.
+The Streamlit planner uses a local account stored only on your machine. Passwords are salted PBKDF2-HMAC-SHA256 hashes; nothing is sent to a server. Creating the first account deletes rides saved before accounts existed, so a new account starts clean.
+
+Successful guided and chat missions are stored per account in `~/.bikescout/ride_log.sqlite`. Open the **Ride Log** tab to reopen a saved route, record post-ride feedback (route fit, effort, distance fit, terrain/weather, nutrition/hydration, a star rating and an optional note), export the snapshot as JSON, or delete it with confirmation. Chat Planner feedback is linked to the original Langfuse trace when tracing is enabled; feedback otherwise stays local.
+
+The **Rider knowledge** panel in the sidebar shows the explainable defaults learned from your feedback: preferred difficulty, distance tolerance, fitness level, sweat rate and weather/mud sensitivity, each with its rationale and sample count. You can pause calibration or reset what was learned without deleting your rides. The planner uses these values only to fill gaps; explicit requests always win. No model weights are trained.
 
 ## How BikeScout compares
 

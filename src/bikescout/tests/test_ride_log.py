@@ -200,3 +200,77 @@ def test_export_rides_includes_feedback_and_decoded_payload() -> None:
 
 def test_get_ride_export_returns_none_for_missing_ride() -> None:
     assert ride_log.get_ride_export(999_999) is None
+
+
+def test_feedback_stores_effort_and_distance_fit() -> None:
+    ride_id = ride_log.save_ride(prompt="Loop", briefing="Done", result=_result())
+    feedback = ride_log.save_feedback(
+        ride_id,
+        route_fit="close",
+        conditions="mixed",
+        fueling="wrong",
+        effort="too_hard",
+        distance_fit="too_long",
+        rating=2,
+    )
+
+    assert feedback["effort"] == "too_hard"
+    assert feedback["distance_fit"] == "too_long"
+    stored = ride_log.get_feedback(ride_id)
+    assert stored is not None
+    assert stored["distance_fit"] == "too_long"
+
+    with pytest.raises(ValueError, match="effort"):
+        ride_log.save_feedback(
+            ride_id,
+            route_fit="close",
+            conditions="mixed",
+            fueling="wrong",
+            effort="exhausting",
+            rating=2,
+        )
+
+
+def test_rides_are_scoped_by_user() -> None:
+    first = ride_log.save_ride(user_id=1, prompt="First", briefing="Done", result=_result())
+    second = ride_log.save_ride(user_id=2, prompt="Second", briefing="Done", result=_result())
+
+    assert [ride["id"] for ride in ride_log.list_rides(user_id=1)] == [first]
+    assert [ride["id"] for ride in ride_log.list_rides(user_id=2)] == [second]
+    assert ride_log.get_ride(second, user_id=1) is None
+    assert ride_log.get_ride(second, user_id=2) is not None
+    assert ride_log.export_rides(user_id=1)[0]["id"] == first
+    assert ride_log.get_ride_export(second, user_id=1) is None
+
+
+def test_feedback_cannot_cross_users() -> None:
+    ride_id = ride_log.save_ride(user_id=1, prompt="First", briefing="Done", result=_result())
+
+    with pytest.raises(ValueError, match="belong"):
+        ride_log.save_feedback(
+            ride_id,
+            user_id=2,
+            route_fit="matched",
+            conditions="as_forecast",
+            fueling="right",
+            rating=5,
+        )
+    assert ride_log.get_feedback(ride_id, user_id=2) is None
+
+
+def test_purge_unowned_rides_keeps_owned_history() -> None:
+    legacy = ride_log.save_ride(prompt="Legacy", briefing="Done", result=_result())
+    owned = ride_log.save_ride(user_id=1, prompt="Owned", briefing="Done", result=_result())
+
+    assert ride_log.purge_unowned_rides() == 1
+    assert ride_log.get_ride(legacy) is None
+    assert ride_log.get_ride(owned, user_id=1) is not None
+
+
+def test_delete_ride_requires_owner() -> None:
+    ride_id = ride_log.save_ride(user_id=1, prompt="First", briefing="Done", result=_result())
+
+    assert ride_log.delete_ride(ride_id, user_id=2) is False
+    assert ride_log.get_ride(ride_id, user_id=1) is not None
+    assert ride_log.delete_ride(ride_id, user_id=1) is True
+    assert ride_log.get_ride(ride_id) is None

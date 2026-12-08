@@ -35,10 +35,13 @@ from bikescout.app_helpers import (
     difficulty_to_waypoints,
     ext_cast,
     extract_avoid_urban_from_text,
+    extract_bike_type_from_text,
     extract_complexity_from_text,
     extract_direction_bias_from_text,
     extract_distance_flex_from_text,
     extract_distance_km_from_text,
+    extract_fitness_level_from_text,
+    extract_location_hint,
     extract_point_to_point,
     extract_prefer_rural_from_text,
     get_default_analysis_date,
@@ -109,7 +112,7 @@ from bikescout.tools.bike_setup import (
     default_rim_internal_width_mm,
     default_tire_width_mm,
 )
-from bikescout.user_knowledge import compute_user_knowledge
+from bikescout.user_knowledge import compute_user_knowledge, zone_key
 
 
 st.set_page_config(
@@ -437,6 +440,11 @@ def render_chat_tab(llm: LlamaChatModel | None, model_name: str = "unknown") -> 
 
     llm_messages = list(st.session_state["messages"])
     rider_knowledge = compute_user_knowledge(_current_user_id())
+    knowledge_context = st.session_state.get("mission_context") or {}
+    knowledge_bike = knowledge_context.get("bike_type") or extract_bike_type_from_text(prompt)
+    knowledge_zone = zone_key(
+        knowledge_context.get("location_name") or extract_location_hint(prompt)
+    )
 
     with st.chat_message("assistant"):
         with turn_trace(
@@ -457,7 +465,9 @@ def render_chat_tab(llm: LlamaChatModel | None, model_name: str = "unknown") -> 
                     llm,
                     mission_context=st.session_state.get("mission_context"),
                     usage_sink=usage_sink,
-                    rider_knowledge=rider_knowledge.as_prompt_block(),
+                    rider_knowledge=rider_knowledge.as_prompt_block(
+                        bike_type=knowledge_bike, zone=knowledge_zone
+                    ),
                 )
                 generation.output = raw_output
                 generation.usage = usage_sink or None
@@ -751,12 +761,6 @@ def process_local_mcp_request(
             if parsed_prefer_rural and "prefer_rural" not in args:
                 args["prefer_rural"] = True
 
-            knowledge_flex = knowledge.active_value("distance_flex_percent")
-            if parsed_priority_mode is None and fresh_mission and knowledge_flex is not None:
-                args["distance_flex_percent"] = knowledge_flex
-            elif "distance_flex_percent" not in args:
-                args["distance_flex_percent"] = parsed_flex_percent
-
             if parsed_priority_mode and not args.get("priority_mode"):
                 args["priority_mode"] = parsed_priority_mode
 
@@ -812,7 +816,18 @@ def process_local_mcp_request(
 
             args = apply_text_overrides(args, user_input)
 
-            knowledge_complexity = knowledge.active_value("complexity")
+            final_bike, is_ebike = normalize_bike_type(args.get("bike_type"))
+            context_knowledge = knowledge.for_context(
+                bike_type=final_bike, zone=zone_key(display_name)
+            )
+
+            knowledge_flex = context_knowledge.active_value("distance_flex_percent")
+            if parsed_priority_mode is None and fresh_mission and knowledge_flex is not None:
+                args["distance_flex_percent"] = knowledge_flex
+            elif "distance_flex_percent" not in args:
+                args["distance_flex_percent"] = parsed_flex_percent
+
+            knowledge_complexity = context_knowledge.active_value("complexity")
             if (
                 fresh_mission
                 and extract_complexity_from_text(user_input) is None
@@ -820,7 +835,14 @@ def process_local_mcp_request(
             ):
                 args["complexity"] = knowledge_complexity
 
-            final_bike, is_ebike = normalize_bike_type(args.get("bike_type"))
+            knowledge_fitness = context_knowledge.active_value("fitness_level")
+            if (
+                fresh_mission
+                and knowledge_fitness is not None
+                and extract_fitness_level_from_text(user_input) is None
+            ):
+                args["fitness_level"] = knowledge_fitness
+
             complexity_val = clamp_complexity(args.get("complexity", 3))
             args["complexity"] = complexity_val
 

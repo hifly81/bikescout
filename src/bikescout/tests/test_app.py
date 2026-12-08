@@ -749,6 +749,77 @@ class TestPlanFlow:
         assert at.session_state["mission_context"]["weather_window_start_hour"] == 8
         assert at.session_state["mission_context"]["weather_window_end_hour"] == 12
 
+    def test_chat_planner_applies_learned_rider_knowledge(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ORS_API_KEY", "test-key")
+        fake_geo = SimpleNamespace(
+            status="Success", lat=45.32, lon=11.65, display_name="Colli Euganei, Italy"
+        )
+        monkeypatch.setattr(
+            "bikescout.mcp_server.geocode_location",
+            lambda location_name, language="en": fake_geo,
+        )
+        scout_calls = []
+        monkeypatch.setattr(
+            "bikescout.mcp_server.trail_scout_simple",
+            lambda **kwargs: (scout_calls.append(kwargs), FAKE_MISSION_RESULT)[1],
+        )
+        model_path = tmp_path / "fake.gguf"
+        model_path.write_bytes(b"")
+        monkeypatch.setattr("bikescout.app_llm.get_local_model_path", lambda name: str(model_path))
+        monkeypatch.setattr("bikescout.app_llm.load_llm", lambda *args, **kwargs: object())
+        monkeypatch.setattr(
+            "bikescout.app_llm.generate_tactical_response",
+            lambda *args, **kwargs: json.dumps(
+                {
+                    "briefing": "Learned defaults.",
+                    "can_execute": True,
+                    "tool": {
+                        "name": "trail_scout_simple",
+                        "args": {
+                            "location_name": "Colli Euganei",
+                            "bike_type": "gravel",
+                            "tire_size": "700c",
+                            "complexity": 5,
+                            "fitness_level": "pro",
+                        },
+                    },
+                }
+            ),
+        )
+
+        at = _new_app()
+        user_id = int(at.session_state["auth_user"]["id"])
+        for _ in range(3):
+            ride_id = ride_log.save_ride(
+                user_id=user_id,
+                prompt="Gravel feedback ride",
+                briefing="Briefing",
+                result={"status": "Success", "info": {"distance_km": 40.0, "difficulty": "Hard"}},
+                bike_type="gravel",
+                location_name="Colli Euganei, Italy",
+            )
+            ride_log.save_feedback(
+                ride_id,
+                user_id=user_id,
+                route_fit="matched",
+                conditions="as_forecast",
+                fueling="right",
+                effort="too_hard",
+                distance_fit="too_long",
+                rating=3,
+            )
+
+        at.session_state["workspace_tab_selector"] = "Chat Planner"
+        at.session_state["pending_chat_prompt"] = "Gravel loop near Colli Euganei"
+        at.run()
+
+        assert not at.exception
+        assert scout_calls
+        assert scout_calls[0]["fitness_level"] == "beginner"
+        assert scout_calls[0]["distance_flex_percent"] == 20
+        assert scout_calls[0]["complexity"] == 3
+
     def test_chat_planner_follow_up_keeps_previous_ride_window(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         monkeypatch.setenv("ORS_API_KEY", "test-key")

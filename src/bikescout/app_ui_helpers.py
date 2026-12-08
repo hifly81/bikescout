@@ -1104,22 +1104,39 @@ def render_rider_knowledge_panel(user: Mapping[str, Any]) -> None:
         return
 
     knowledge = compute_user_knowledge(user_id)
+
+    def render_entries(entries: Mapping[str, Any]) -> None:
+        for key in KNOWLEDGE_KEYS:
+            entry = entries.get(key)
+            if entry is None:
+                continue
+            st.markdown(f"**{entry.label}**: {format_knowledge_value(key, entry.value)}")
+            st.caption(entry.rationale)
+
     with st.sidebar.expander("Rider knowledge", expanded=False):
         st.caption(
             "Learned from your Ride Log feedback. It only fills defaults; explicit "
-            "requests in the planner always win."
+            "requests in the planner always win. Values are refined per bike and area "
+            "when enough feedback exists."
         )
-        if not knowledge.entries:
+        has_any = bool(knowledge.entries or knowledge.bike_entries or knowledge.zone_entries)
+        if not has_any:
             st.info("Add post-ride feedback in Ride Log to start calibration.")
         else:
             if not knowledge.enabled:
                 st.caption("Calibration is paused. Learned values are kept but not used.")
-            for key in KNOWLEDGE_KEYS:
-                entry = knowledge.entries.get(key)
-                if entry is None:
+            if knowledge.entries:
+                render_entries(knowledge.entries)
+            for bike, entries in sorted(knowledge.bike_entries.items()):
+                if not entries:
                     continue
-                st.markdown(f"**{entry.label}**: {format_knowledge_value(key, entry.value)}")
-                st.caption(entry.rationale)
+                st.markdown(f"**By bike — {bike}**")
+                render_entries(entries)
+            for zone, entries in sorted(knowledge.zone_entries.items()):
+                if not entries:
+                    continue
+                st.markdown(f"**By area — {zone.title()}**")
+                render_entries(entries)
 
         enabled = st.toggle(
             "Use learned calibration",
@@ -1130,9 +1147,7 @@ def render_rider_knowledge_panel(user: Mapping[str, Any]) -> None:
             set_user_knowledge_enabled(user_id, enabled)
             st.rerun()
 
-        if knowledge.entries and st.button(
-            "Reset learned knowledge", key=f"knowledge_reset_{user_id}"
-        ):
+        if has_any and st.button("Reset learned knowledge", key=f"knowledge_reset_{user_id}"):
             reset_user_knowledge(user_id)
             st.rerun()
 

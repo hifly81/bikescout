@@ -362,6 +362,31 @@ def extract_complexity_from_text(user_input: str) -> int | None:
     return None
 
 
+_FITNESS_PATTERNS = (
+    (
+        r"\bpro\b|\bexpert\b|\badvanced\b|\bagonista\b|\bespert[oa]\b",
+        "pro",
+    ),
+    (
+        r"\bbeginner\b|\bnovice\b|\bprincipiante\b|\balle prime armi\b",
+        "beginner",
+    ),
+    (
+        r"\bintermediate\b|\bintermedio\b",
+        "intermediate",
+    ),
+)
+
+
+def extract_fitness_level_from_text(user_input: str) -> str | None:
+    """Return an explicitly stated fitness level, or ``None`` when absent."""
+    text = str(user_input or "").lower()
+    for pattern, value in _FITNESS_PATTERNS:
+        if re.search(pattern, text):
+            return value
+    return None
+
+
 def _hour_from_token(token: str, meridiem: str | None) -> int:
     """Convert a spoken hour token to a 0-23 hour."""
     hour = int(token) % 24

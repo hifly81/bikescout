@@ -3,6 +3,7 @@
 ## [Unreleased]
 * feat(auth): add local accounts and per-user Ride Log
 * feat(planner): calibrate planner defaults from post-ride feedback
+* feat(planner): refine rider knowledge by climb load, bike type and ride area
 
 ## [1.9.1]
 * feat(ride-log): add JSON export and delete actions ([ab627f2](https://github.com/hifly81/bikescout/commit/ab627f2ca110b033b700c34600a2365033653651))

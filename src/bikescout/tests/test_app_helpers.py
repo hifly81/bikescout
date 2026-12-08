@@ -26,6 +26,7 @@ from bikescout.app_helpers import (
     ext_cast,
     extract_bike_type_from_text,
     extract_complexity_from_text,
+    extract_fitness_level_from_text,
     extract_location_hint,
     extract_point_to_point,
     extract_prefer_offroad_from_text,
@@ -447,6 +448,21 @@ class TestTextIntentOverrides:
     )
     def test_complexity_from_text(self, text, expected):
         assert extract_complexity_from_text(text) == expected
+
+    @pytest.mark.parametrize(
+        "text,expected",
+        [
+            ("I am a pro rider", "pro"),
+            ("sono un agonista", "pro"),
+            ("advanced level please", "pro"),
+            ("beginner friendly loop", "beginner"),
+            ("sono principiante", "beginner"),
+            ("intermediate pace", "intermediate"),
+            ("no fitness mentioned", None),
+        ],
+    )
+    def test_fitness_level_from_text(self, text, expected):
+        assert extract_fitness_level_from_text(text) == expected
 
     @pytest.mark.parametrize(
         "text,expected",

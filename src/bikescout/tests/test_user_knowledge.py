@@ -54,6 +54,7 @@ def _feedback(
     distance_fit: str | None = None,
     conditions: str | None = None,
     fueling: str | None = None,
+    battery_fit: str | None = None,
 ) -> None:
     ride_log.save_feedback(
         ride_id,
@@ -63,6 +64,7 @@ def _feedback(
         fueling=fueling or "right",
         effort=effort,
         distance_fit=distance_fit,
+        battery_fit=battery_fit,
         rating=4,
     )
 
@@ -224,6 +226,48 @@ def test_mud_sensitivity_ignores_road_rides() -> None:
     knowledge = user_knowledge.compute_user_knowledge(user["id"])
 
     assert "mud_sensitivity" not in knowledge.entries
+
+
+def test_battery_use_learns_from_e_bike_feedback() -> None:
+    user = auth.create_user("rider", "password123")
+    for _ in range(2):
+        ride_id = _ride(user["id"], bike_type="e-mtb")
+        _feedback(ride_id, user_id=user["id"], battery_fit="more")
+
+    knowledge = user_knowledge.compute_user_knowledge(user["id"])
+
+    assert knowledge.value("battery_drain_factor") == 1.2
+    assert knowledge.entries["battery_drain_factor"].sample_size == 2
+    assert "above the plan" in knowledge.entries["battery_drain_factor"].rationale
+
+
+def test_battery_use_ignores_non_e_bike_rides() -> None:
+    user = auth.create_user("rider", "password123")
+    for _ in range(2):
+        ride_id = _ride(user["id"], bike_type="mtb")
+        _feedback(ride_id, user_id=user["id"], battery_fit="more")
+
+    knowledge = user_knowledge.compute_user_knowledge(user["id"])
+
+    assert "battery_drain_factor" not in knowledge.entries
+
+
+def test_battery_knowledge_only_appears_in_e_bike_prompts() -> None:
+    user = auth.create_user("rider", "password123")
+    for _ in range(2):
+        ride_id = _ride(user["id"], bike_type="e-mtb")
+        _feedback(ride_id, user_id=user["id"], battery_fit="more")
+
+    knowledge = user_knowledge.compute_user_knowledge(user["id"])
+
+    mtb_block = knowledge.as_prompt_block(bike_type="mtb")
+    assert mtb_block is not None
+    assert "Battery use vs estimate" not in mtb_block
+
+    ebike_block = knowledge.as_prompt_block(bike_type="e-mtb")
+    assert ebike_block is not None
+    assert "Battery use vs estimate" in ebike_block
+    assert "+20% vs plan" in ebike_block
 
 
 def test_knowledge_is_scoped_to_the_owner() -> None:

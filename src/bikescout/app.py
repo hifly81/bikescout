@@ -92,6 +92,7 @@ from bikescout.mcp_server import (
     trail_scout_simple,
 )
 from bikescout.ride_log import (
+    BATTERY_FIT_OPTIONS,
     CONDITION_OPTIONS,
     DISTANCE_FIT_OPTIONS,
     EFFORT_OPTIONS,
@@ -1492,6 +1493,12 @@ def _render_ride_feedback_form(ride: dict[str, Any]) -> None:
     fueling_labels = {"right": "Right", "close": "Close", "wrong": "Wrong"}
     effort_labels = {"too_easy": "Too easy", "right": "Right", "too_hard": "Too hard"}
     distance_labels = {"too_short": "Too short", "right": "Right", "too_long": "Too long"}
+    battery_labels = {
+        "less": "Less than planned",
+        "as_planned": "As planned",
+        "more": "More than planned",
+    }
+    is_ebike_ride = normalize_bike_type(ride.get("bike_type"))[1]
 
     st.markdown("### Post-ride feedback")
     if existing:
@@ -1508,6 +1515,10 @@ def _render_ride_feedback_form(ride: dict[str, Any]) -> None:
             saved_parts.append(
                 "distance "
                 f"**{_feedback_option_label(distance_labels, existing.get('distance_fit'))}**"
+            )
+        if existing.get("battery_fit"):
+            saved_parts.append(
+                f"battery **{_feedback_option_label(battery_labels, existing.get('battery_fit'))}**"
             )
         saved_parts.append(f"rating **{existing.get('rating')}/5**")
         st.info(
@@ -1580,6 +1591,19 @@ def _render_ride_feedback_form(ride: dict[str, Any]) -> None:
                 ),
             )
 
+        battery_fit: str | None = None
+        if is_ebike_ride:
+            battery_fit = cast(
+                str | None,
+                st.segmented_control(
+                    "Battery use vs estimate",
+                    options=list(BATTERY_FIT_OPTIONS),
+                    format_func=lambda value: _feedback_option_label(battery_labels, value),
+                    default=existing.get("battery_fit") if existing else None,
+                    key=f"ride_feedback_battery_{ride_id}",
+                ),
+            )
+
         rating_default = None
         if existing and isinstance(existing.get("rating"), int):
             rating_default = max(0, min(4, int(existing["rating"]) - 1))
@@ -1618,6 +1642,7 @@ def _render_ride_feedback_form(ride: dict[str, Any]) -> None:
             fueling=fueling,
             effort=effort,
             distance_fit=distance_fit,
+            battery_fit=battery_fit,
             rating=int(rating_selection) + 1,
             note=note.strip() or None,
         )

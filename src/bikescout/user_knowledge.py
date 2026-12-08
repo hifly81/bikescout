@@ -37,6 +37,7 @@ from typing import Any, Mapping
 from bikescout.auth import get_user
 from bikescout.local_db import connect
 from bikescout.ride_log import (
+    BATTERY_FIT_FACTORS,
     CONDITION_OPTIONS,
     DISTANCE_FIT_OPTIONS,
     EFFORT_OPTIONS,
@@ -57,6 +58,7 @@ KNOWLEDGE_KEYS = (
     "climb_sensitivity",
     "sweat_rate_ml_per_hour",
     "mud_sensitivity",
+    "battery_drain_factor",
 )
 
 # Only keys that are real planner arguments may be filled deterministically.
@@ -218,13 +220,19 @@ class RiderKnowledge:
                 f"Context: {', '.join(scope)}. Context-specific values override "
                 "account-wide defaults."
             )
+        value_lines: list[str] = []
         for key in KNOWLEDGE_KEYS:
             entry = entries.get(key)
             if entry is None or not self.key_enabled(key):
                 continue
-            lines.append(
+            if key == "battery_drain_factor" and not _is_ebike_type(bike_type):
+                continue
+            value_lines.append(
                 f"- {entry.label}: {format_knowledge_value(key, entry.value)} ({entry.rationale})"
             )
+        if not value_lines:
+            return None
+        lines.extend(value_lines)
         return "\n".join(lines)
 
 
@@ -235,6 +243,11 @@ def format_knowledge_value(key: str, value: Any) -> str:
         return f"{int(value)}/5"
     if key == "sweat_rate_ml_per_hour":
         return f"{int(round(float(value)))} ml/h"
+    if key == "battery_drain_factor":
+        delta = _round_half_up((float(value) - 1.0) * 100)
+        if delta == 0:
+            return "matches plan"
+        return f"{delta:+d}% vs plan"
     if key in {"mud_sensitivity", "climb_sensitivity"}:
         return str(value)
     return str(value)
@@ -261,6 +274,23 @@ def _bike_key(bike_type: Any) -> str | None:
     aliases = {"emtb": "e-mtb", "e_mtb": "e-mtb", "e mtb": "e-mtb"}
     text = aliases.get(text, text)
     return text or None
+
+
+def _is_ebike_type(bike_type: Any) -> bool:
+    key = _bike_key(bike_type) or ""
+    return key == "e-mtb" or key == "e-bike" or "ebike" in key or "electric" in key
+
+
+def _ride_is_ebike(row: Mapping[str, Any]) -> bool:
+    if _is_ebike_type(row.get("bike_type")):
+        return True
+    for source in ("raw_args", "effective_args"):
+        args = row.get(source)
+        if not isinstance(args, Mapping):
+            continue
+        if _is_ebike_type(args.get("bike_type")) or args.get("is_ebike") is True:
+            return True
+    return False
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -360,7 +390,7 @@ def _load_feedback_rows(user_id: int, reset_at: str | None) -> list[dict[str, An
                 r.id, r.bike_type, r.difficulty, r.distance_km, r.ascent_m,
                 r.location_name, r.raw_args_json, r.effective_args_json,
                 f.created_at AS feedback_at, f.route_fit, f.conditions,
-                f.fueling, f.effort, f.distance_fit, f.rating
+                f.fueling, f.effort, f.distance_fit, f.battery_fit, f.rating
             FROM ride_feedback AS f
             JOIN rides AS r ON r.id = f.ride_id
             WHERE r.user_id = ?
@@ -393,6 +423,7 @@ def _load_feedback_rows(user_id: int, reset_at: str | None) -> list[dict[str, An
                 "fueling": row["fueling"],
                 "effort": row["effort"],
                 "distance_fit": row["distance_fit"],
+                "battery_fit": row["battery_fit"],
                 "rating": row["rating"],
             }
         )
@@ -613,6 +644,35 @@ def _mud_entry(
     )
 
 
+def _battery_entry(
+    rows: list[dict[str, Any]], *, min_samples: int = MIN_CALIBRATION_SAMPLES
+) -> KnowledgeEntry | None:
+    factors: list[float] = []
+    for row in rows:
+        if not _ride_is_ebike(row):
+            continue
+        factor = BATTERY_FIT_FACTORS.get(str(row.get("battery_fit") or ""))
+        if factor is None:
+            continue
+        factors.append(factor)
+    if len(factors) < min_samples:
+        return None
+    value = round(_clamp(_median(factors), 0.6, 1.6), 2)
+    delta = _round_half_up((value - 1.0) * 100)
+    if delta == 0:
+        comparison = "matched the plan"
+    elif delta > 0:
+        comparison = f"ran {delta}% above the plan"
+    else:
+        comparison = f"ran {abs(delta)}% below the plan"
+    return KnowledgeEntry(
+        label="Battery use vs estimate",
+        value=value,
+        rationale=(f"median of {len(factors)} e-bike feedbacks; actual drain {comparison}"),
+        sample_size=len(factors),
+    )
+
+
 def _compute_entries(rows: list[dict[str, Any]], *, min_samples: int) -> dict[str, KnowledgeEntry]:
     entries: dict[str, KnowledgeEntry] = {}
     candidates = (
@@ -625,6 +685,7 @@ def _compute_entries(rows: list[dict[str, Any]], *, min_samples: int) -> dict[st
         ("climb_sensitivity", _climb_entry(rows, min_samples=min_samples)),
         ("sweat_rate_ml_per_hour", _sweat_rate_entry(rows, min_samples=min_samples)),
         ("mud_sensitivity", _mud_entry(rows, min_samples=min_samples)),
+        ("battery_drain_factor", _battery_entry(rows, min_samples=min_samples)),
     )
     for key, entry in candidates:
         if entry is not None:

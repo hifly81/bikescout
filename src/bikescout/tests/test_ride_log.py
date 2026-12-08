@@ -231,6 +231,33 @@ def test_feedback_stores_effort_and_distance_fit() -> None:
         )
 
 
+def test_feedback_stores_battery_fit_and_rejects_unknown_values() -> None:
+    ride_id = ride_log.save_ride(prompt="Loop", briefing="Done", result=_result())
+    feedback = ride_log.save_feedback(
+        ride_id,
+        route_fit="close",
+        conditions="mixed",
+        fueling="right",
+        battery_fit="more",
+        rating=4,
+    )
+
+    assert feedback["battery_fit"] == "more"
+    stored = ride_log.get_feedback(ride_id)
+    assert stored is not None
+    assert stored["battery_fit"] == "more"
+
+    with pytest.raises(ValueError, match="battery"):
+        ride_log.save_feedback(
+            ride_id,
+            route_fit="close",
+            conditions="mixed",
+            fueling="right",
+            battery_fit="flat",
+            rating=4,
+        )
+
+
 def test_rides_are_scoped_by_user() -> None:
     first = ride_log.save_ride(user_id=1, prompt="First", briefing="Done", result=_result())
     second = ride_log.save_ride(user_id=2, prompt="Second", briefing="Done", result=_result())

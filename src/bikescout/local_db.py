@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS ride_feedback (
     fueling TEXT,
     effort TEXT,
     distance_fit TEXT,
+    battery_fit TEXT,
     rating INTEGER NOT NULL,
     note TEXT,
     verdict_accuracy REAL NOT NULL,
@@ -113,6 +114,7 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     _ensure_column(connection, "rides", "user_id", "INTEGER")
     _ensure_column(connection, "ride_feedback", "effort", "TEXT")
     _ensure_column(connection, "ride_feedback", "distance_fit", "TEXT")
+    _ensure_column(connection, "ride_feedback", "battery_fit", "TEXT")
     _ensure_column(connection, "users", "knowledge_enabled", "INTEGER NOT NULL DEFAULT 1")
     _ensure_column(connection, "users", "knowledge_reset_at", "TEXT")
     _ensure_column(

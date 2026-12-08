@@ -47,6 +47,12 @@ CONDITION_OPTIONS = ("as_forecast", "mixed", "off")
 FUELING_OPTIONS = ("right", "close", "wrong")
 EFFORT_OPTIONS = ("too_easy", "right", "too_hard")
 DISTANCE_FIT_OPTIONS = ("too_short", "right", "too_long")
+BATTERY_FIT_OPTIONS = ("less", "as_planned", "more")
+BATTERY_FIT_FACTORS = {
+    "less": 0.85,
+    "as_planned": 1.0,
+    "more": 1.2,
+}
 
 
 def _now() -> str:
@@ -201,6 +207,7 @@ def save_feedback(
     note: str | None = None,
     effort: str | None = None,
     distance_fit: str | None = None,
+    battery_fit: str | None = None,
     user_id: int | None = None,
 ) -> dict[str, Any]:
     """Insert or replace post-ride feedback and compute the accuracy score."""
@@ -210,6 +217,8 @@ def save_feedback(
         raise ValueError(f"Unknown effort value: {effort}")
     if distance_fit is not None and distance_fit not in DISTANCE_FIT_OPTIONS:
         raise ValueError(f"Unknown distance fit value: {distance_fit}")
+    if battery_fit is not None and battery_fit not in BATTERY_FIT_OPTIONS:
+        raise ValueError(f"Unknown battery fit value: {battery_fit}")
     if not 1 <= int(rating) <= 5:
         raise ValueError("Rating must be between 1 and 5")
 
@@ -228,8 +237,8 @@ def save_feedback(
             """
             INSERT INTO ride_feedback (
                 ride_id, created_at, route_fit, conditions, fueling, effort,
-                distance_fit, rating, note, verdict_accuracy, scores_synced
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                distance_fit, battery_fit, rating, note, verdict_accuracy, scores_synced
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
             ON CONFLICT(ride_id) DO UPDATE SET
                 created_at = excluded.created_at,
                 route_fit = excluded.route_fit,
@@ -237,6 +246,7 @@ def save_feedback(
                 fueling = excluded.fueling,
                 effort = excluded.effort,
                 distance_fit = excluded.distance_fit,
+                battery_fit = excluded.battery_fit,
                 rating = excluded.rating,
                 note = excluded.note,
                 verdict_accuracy = excluded.verdict_accuracy,
@@ -250,6 +260,7 @@ def save_feedback(
                 fueling,
                 effort,
                 distance_fit,
+                battery_fit,
                 int(rating),
                 note or None,
                 accuracy,

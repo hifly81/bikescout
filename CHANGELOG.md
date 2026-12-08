@@ -5,6 +5,7 @@
 * feat(planner): calibrate planner defaults from post-ride feedback
 * feat(planner): refine rider knowledge by climb load, bike type and ride area
 * feat(planner): switch each learned value on or off from the Rider knowledge panel
+* feat(planner): calibrate e-bike battery estimates from post-ride feedback
 
 ## [1.9.1]
 * feat(ride-log): add JSON export and delete actions ([ab627f2](https://github.com/hifly81/bikescout/commit/ab627f2ca110b033b700c34600a2365033653651))

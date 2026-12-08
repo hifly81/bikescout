@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT NOT NULL,
     created_at TEXT NOT NULL,
     knowledge_enabled INTEGER NOT NULL DEFAULT 1,
-    knowledge_reset_at TEXT
+    knowledge_reset_at TEXT,
+    knowledge_disabled_keys TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE TABLE IF NOT EXISTS rides (
@@ -114,6 +115,12 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
     _ensure_column(connection, "ride_feedback", "distance_fit", "TEXT")
     _ensure_column(connection, "users", "knowledge_enabled", "INTEGER NOT NULL DEFAULT 1")
     _ensure_column(connection, "users", "knowledge_reset_at", "TEXT")
+    _ensure_column(
+        connection,
+        "users",
+        "knowledge_disabled_keys",
+        "TEXT NOT NULL DEFAULT '[]'",
+    )
 
     connection.execute("CREATE INDEX IF NOT EXISTS idx_rides_user_id ON rides(user_id, id DESC)")
     connection.commit()

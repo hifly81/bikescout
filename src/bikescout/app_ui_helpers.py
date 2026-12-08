@@ -40,11 +40,17 @@ from bikescout.app_llm import (
     load_custom_model_config,
     save_custom_model_config,
 )
-from bikescout.auth import reset_user_knowledge, set_user_knowledge_enabled
+from bikescout.auth import (
+    reset_user_knowledge,
+    set_user_knowledge_enabled,
+    set_user_knowledge_key_enabled,
+)
 from bikescout.tools.gonogo import explain_verdict
 from bikescout.tools.terrain import CLIMB_PROFILE_MIN_LENGTH_M
 from bikescout.user_knowledge import (
     KNOWLEDGE_KEYS,
+    KnowledgeEntry,
+    RiderKnowledge,
     compute_user_knowledge,
     format_knowledge_value,
 )
@@ -1097,6 +1103,38 @@ def render_rider_profile_fields(*, show_heading: bool = True) -> None:
     st.session_state["rider_profile"] = profile
 
 
+def _knowledge_key_entries(knowledge: RiderKnowledge) -> dict[str, KnowledgeEntry]:
+    """Pick one representative entry per key, preferring account-wide values."""
+    selected: dict[str, KnowledgeEntry] = {}
+    for key in KNOWLEDGE_KEYS:
+        entry = knowledge.entries.get(key)
+        if entry is None:
+            for scoped in (
+                *knowledge.bike_entries.values(),
+                *knowledge.zone_entries.values(),
+            ):
+                scoped_entry = scoped.get(key)
+                if scoped_entry is not None:
+                    entry = scoped_entry
+                    break
+        if entry is not None:
+            selected[key] = entry
+    return selected
+
+
+def _knowledge_origin(knowledge: RiderKnowledge, key: str) -> str:
+    """Describe where the displayed value comes from."""
+    if key in knowledge.entries:
+        return "account-wide"
+    for bike, entries in sorted(knowledge.bike_entries.items()):
+        if key in entries:
+            return f"bike {bike}"
+    for zone, entries in sorted(knowledge.zone_entries.items()):
+        if key in entries:
+            return f"area {zone.title()}"
+    return "learned"
+
+
 def render_rider_knowledge_panel(user: Mapping[str, Any]) -> None:
     """Show learned calibration for the signed-in account with controls."""
     user_id = int(user.get("id") or 0)
@@ -1104,13 +1142,21 @@ def render_rider_knowledge_panel(user: Mapping[str, Any]) -> None:
         return
 
     knowledge = compute_user_knowledge(user_id)
+    representative = _knowledge_key_entries(knowledge)
 
-    def render_entries(entries: Mapping[str, Any]) -> None:
-        for key in KNOWLEDGE_KEYS:
-            entry = entries.get(key)
-            if entry is None:
-                continue
-            st.markdown(f"**{entry.label}**: {format_knowledge_value(key, entry.value)}")
+    def render_refinement(label: str, entries: Mapping[str, Any]) -> None:
+        rows = [
+            (key, entry)
+            for key in KNOWLEDGE_KEYS
+            if (entry := entries.get(key)) is not None
+            and (knowledge.entries.get(key) is None or knowledge.entries[key].value != entry.value)
+        ]
+        if not rows:
+            return
+        st.markdown(f"**{label}**")
+        for key, entry in rows:
+            suffix = "" if knowledge.key_enabled(key) else " (off)"
+            st.markdown(f"**{entry.label}**: {format_knowledge_value(key, entry.value)}{suffix}")
             st.caption(entry.rationale)
 
     with st.sidebar.expander("Rider knowledge", expanded=False):
@@ -1125,18 +1171,22 @@ def render_rider_knowledge_panel(user: Mapping[str, Any]) -> None:
         else:
             if not knowledge.enabled:
                 st.caption("Calibration is paused. Learned values are kept but not used.")
-            if knowledge.entries:
-                render_entries(knowledge.entries)
+            for key, entry in representative.items():
+                st.markdown(f"**{entry.label}**: {format_knowledge_value(key, entry.value)}")
+                st.caption(f"{_knowledge_origin(knowledge, key)} · {entry.rationale}")
+                enabled_key = st.toggle(
+                    f"Use {entry.label.lower()}",
+                    value=knowledge.key_enabled(key),
+                    key=f"knowledge_key_toggle_{user_id}_{key}",
+                )
+                if enabled_key != knowledge.key_enabled(key):
+                    set_user_knowledge_key_enabled(user_id, key, enabled_key)
+                    st.rerun()
+
             for bike, entries in sorted(knowledge.bike_entries.items()):
-                if not entries:
-                    continue
-                st.markdown(f"**By bike — {bike}**")
-                render_entries(entries)
+                render_refinement(f"By bike — {bike}", entries)
             for zone, entries in sorted(knowledge.zone_entries.items()):
-                if not entries:
-                    continue
-                st.markdown(f"**By area — {zone.title()}**")
-                render_entries(entries)
+                render_refinement(f"By area — {zone.title()}", entries)
 
         enabled = st.toggle(
             "Use learned calibration",

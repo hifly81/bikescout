@@ -28,7 +28,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 import bikescout.mcp_server as mcp_server
-from bikescout import auth, ride_log
+from bikescout import auth, ride_log, user_knowledge
 
 TEST_USERNAME = "tester"
 TEST_PASSWORD = "password123"
@@ -166,6 +166,42 @@ class TestAppScript:
         assert not at.exception
         assert any("Distance tolerance" in m.value for m in at.markdown)
         assert any("1 of 2 recent rides matched" in c.value for c in at.caption)
+
+    def test_rider_knowledge_panel_switches_single_value_off(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        at = _new_app()
+        user_id = int(at.session_state["auth_user"]["id"])
+        for distance_fit in ("right", "too_long"):
+            ride_id = ride_log.save_ride(
+                user_id=user_id,
+                prompt="Knowledge ride",
+                briefing="Briefing",
+                result={"status": "Success", "info": {"distance_km": 30.0}},
+            )
+            ride_log.save_feedback(
+                ride_id,
+                user_id=user_id,
+                route_fit="matched",
+                conditions="as_forecast",
+                fueling="right",
+                distance_fit=distance_fit,
+                rating=4,
+            )
+
+        at.run()
+        toggle_key = f"knowledge_key_toggle_{user_id}_distance_flex_percent"
+        assert at.toggle(key=toggle_key).value is True
+
+        at.toggle(key=toggle_key).set_value(False).run()
+
+        assert not at.exception
+        stored = auth.get_user(user_id)
+        assert stored is not None
+        assert stored["knowledge_disabled_keys"] == ["distance_flex_percent"]
+        knowledge = user_knowledge.compute_user_knowledge(user_id)
+        assert knowledge.key_enabled("distance_flex_percent") is False
+        assert knowledge.active_value("distance_flex_percent") is None
+        assert knowledge.value("distance_flex_percent") == 10
 
     def test_rider_knowledge_reset_clears_learned_values(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)

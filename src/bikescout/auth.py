@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import re
 import secrets
 import sqlite3
@@ -102,6 +103,19 @@ def verify_password(password: str, encoded: str) -> bool:
     return hmac.compare_digest(actual, expected)
 
 
+def _parse_disabled_keys(value: Any) -> list[str]:
+    if isinstance(value, str) and value:
+        try:
+            decoded = json.loads(value)
+        except json.JSONDecodeError:
+            decoded = []
+    elif isinstance(value, (list, tuple, set)):
+        decoded = list(value)
+    else:
+        decoded = []
+    return sorted({str(item) for item in decoded if isinstance(item, str) and item.strip()})
+
+
 def _public_user(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": int(row["id"]),
@@ -109,6 +123,7 @@ def _public_user(row: sqlite3.Row) -> dict[str, Any]:
         "created_at": str(row["created_at"]),
         "knowledge_enabled": bool(row["knowledge_enabled"]),
         "knowledge_reset_at": row["knowledge_reset_at"],
+        "knowledge_disabled_keys": _parse_disabled_keys(row["knowledge_disabled_keys"]),
     }
 
 
@@ -146,6 +161,7 @@ def create_user(username: str, password: str) -> dict[str, Any]:
             "created_at": created_at,
             "knowledge_enabled": True,
             "knowledge_reset_at": None,
+            "knowledge_disabled_keys": [],
         }
     except sqlite3.IntegrityError as exc:
         raise ValueError("Username already exists.") from exc
@@ -182,11 +198,11 @@ def get_user(user_id: int) -> dict[str, Any] | None:
 
 
 def reset_user_knowledge(user_id: int) -> bool:
-    """Stop using feedback older than now for this account's calibration."""
+    """Stop using feedback older than now and re-enable every learned value."""
     connection = connect()
     try:
         cursor = connection.execute(
-            "UPDATE users SET knowledge_reset_at = ? WHERE id = ?",
+            "UPDATE users SET knowledge_reset_at = ?, knowledge_disabled_keys = '[]' WHERE id = ?",
             (_now_precise(), user_id),
         )
         connection.commit()
@@ -202,6 +218,33 @@ def set_user_knowledge_enabled(user_id: int, enabled: bool) -> bool:
         cursor = connection.execute(
             "UPDATE users SET knowledge_enabled = ? WHERE id = ?",
             (1 if enabled else 0, user_id),
+        )
+        connection.commit()
+        return cursor.rowcount > 0
+    finally:
+        connection.close()
+
+
+def set_user_knowledge_key_enabled(user_id: int, key: str, enabled: bool) -> bool:
+    """Enable or disable one learned value without discarding the others."""
+    normalized = str(key or "").strip()
+    if not normalized:
+        return False
+    connection = connect()
+    try:
+        row = connection.execute(
+            "SELECT knowledge_disabled_keys FROM users WHERE id = ?", (user_id,)
+        ).fetchone()
+        if row is None:
+            return False
+        disabled = set(_parse_disabled_keys(row["knowledge_disabled_keys"]))
+        if enabled:
+            disabled.discard(normalized)
+        else:
+            disabled.add(normalized)
+        cursor = connection.execute(
+            "UPDATE users SET knowledge_disabled_keys = ? WHERE id = ?",
+            (json.dumps(sorted(disabled)), user_id),
         )
         connection.commit()
         return cursor.rowcount > 0

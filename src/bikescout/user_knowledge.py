@@ -106,10 +106,15 @@ class RiderKnowledge:
     entries: Mapping[str, KnowledgeEntry]
     bike_entries: Mapping[str, Mapping[str, KnowledgeEntry]] = field(default_factory=dict)
     zone_entries: Mapping[str, Mapping[str, KnowledgeEntry]] = field(default_factory=dict)
+    disabled_keys: frozenset[str] = field(default_factory=frozenset)
 
     def value(self, key: str) -> Any:
         entry = self.entries.get(key)
         return entry.value if entry is not None else None
+
+    def key_enabled(self, key: str) -> bool:
+        """Return whether one learned value is allowed to influence plans."""
+        return key not in self.disabled_keys
 
     def resolved_entry(
         self,
@@ -159,6 +164,7 @@ class RiderKnowledge:
             enabled=self.enabled,
             sample_size=self.sample_size,
             entries=self.resolved_entries(bike_type=bike_type, zone=zone),
+            disabled_keys=self.disabled_keys,
         )
 
     def active_value(
@@ -168,8 +174,8 @@ class RiderKnowledge:
         bike_type: str | None = None,
         zone: str | None = None,
     ) -> Any:
-        """Return a value only while calibration is enabled."""
-        if not self.enabled:
+        """Return a value only while calibration and the key are enabled."""
+        if not self.enabled or not self.key_enabled(key):
             return None
         entry = self.resolved_entry(key, bike_type=bike_type, zone=zone)
         return entry.value if entry is not None else None
@@ -180,7 +186,11 @@ class RiderKnowledge:
         bike_type: str | None = None,
         zone: str | None = None,
     ) -> bool:
-        return self.enabled and bool(self.resolved_entries(bike_type=bike_type, zone=zone))
+        if not self.enabled:
+            return False
+        return any(
+            self.key_enabled(key) for key in self.resolved_entries(bike_type=bike_type, zone=zone)
+        )
 
     def as_prompt_block(
         self,
@@ -192,7 +202,7 @@ class RiderKnowledge:
         if not self.enabled:
             return None
         entries = self.resolved_entries(bike_type=bike_type, zone=zone)
-        if not entries:
+        if not self.has_signal(bike_type=bike_type, zone=zone):
             return None
         lines = [
             "Learned rider defaults from past rides. Use them only as defaults;",
@@ -210,7 +220,7 @@ class RiderKnowledge:
             )
         for key in KNOWLEDGE_KEYS:
             entry = entries.get(key)
-            if entry is None:
+            if entry is None or not self.key_enabled(key):
                 continue
             lines.append(
                 f"- {entry.label}: {format_knowledge_value(key, entry.value)} ({entry.rationale})"
@@ -645,6 +655,12 @@ def compute_user_knowledge(user_id: int) -> RiderKnowledge:
 
     enabled = bool(user.get("knowledge_enabled", True))
     reset_at = user.get("knowledge_reset_at")
+    raw_disabled = user.get("knowledge_disabled_keys")
+    disabled_keys = (
+        frozenset(str(key) for key in raw_disabled if isinstance(key, str))
+        if isinstance(raw_disabled, (list, tuple, set, frozenset))
+        else frozenset()
+    )
     rows = _load_feedback_rows(user_id, str(reset_at) if reset_at else None)
 
     entries = _compute_entries(rows, min_samples=MIN_CALIBRATION_SAMPLES)
@@ -673,6 +689,7 @@ def compute_user_knowledge(user_id: int) -> RiderKnowledge:
         entries=entries,
         bike_entries=bike_entries,
         zone_entries=zone_entries,
+        disabled_keys=disabled_keys,
     )
 
 
@@ -694,7 +711,7 @@ def apply_knowledge_defaults(
         return merged, applied
     for key in KNOWLEDGE_DEFAULT_KEYS:
         entry = context.entries.get(key)
-        if entry is None or key in merged or key in protected:
+        if entry is None or not context.key_enabled(key) or key in merged or key in protected:
             continue
         merged[key] = entry.value
         applied.append(key)

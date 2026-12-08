@@ -99,11 +99,23 @@ def test_knowledge_settings_round_trip() -> None:
     stored = auth.get_user(user["id"])
     assert stored is not None
     assert stored["knowledge_enabled"] is True
+    assert stored["knowledge_disabled_keys"] == []
     assert auth.set_user_knowledge_enabled(user["id"], False) is True
     stored = auth.get_user(user["id"])
     assert stored is not None
     assert stored["knowledge_enabled"] is False
+    assert auth.set_user_knowledge_key_enabled(user["id"], "complexity", False) is True
+    stored = auth.get_user(user["id"])
+    assert stored is not None
+    assert stored["knowledge_disabled_keys"] == ["complexity"]
+    assert auth.set_user_knowledge_key_enabled(user["id"], "complexity", True) is True
+    stored = auth.get_user(user["id"])
+    assert stored is not None
+    assert stored["knowledge_disabled_keys"] == []
+    assert auth.set_user_knowledge_key_enabled(user["id"], "", False) is False
+    assert auth.set_user_knowledge_key_enabled(user["id"], "complexity", False) is True
     assert auth.reset_user_knowledge(user["id"]) is True
     stored = auth.get_user(user["id"])
     assert stored is not None
     assert stored["knowledge_reset_at"] is not None
+    assert stored["knowledge_disabled_keys"] == []

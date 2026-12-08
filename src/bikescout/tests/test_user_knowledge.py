@@ -269,6 +269,60 @@ def test_disabled_calibration_keeps_values_but_skips_prompt() -> None:
     assert applied == []
 
 
+def test_disabled_key_keeps_value_but_is_not_applied() -> None:
+    user = auth.create_user("rider", "password123")
+    for _ in range(2):
+        ride_id = _ride(user["id"], difficulty="Hard")
+        _feedback(ride_id, user_id=user["id"], effort="too_hard")
+    assert user_knowledge.compute_user_knowledge(user["id"]).value("distance_flex_percent") is None
+
+    assert auth.set_user_knowledge_key_enabled(user["id"], "complexity", False) is True
+    knowledge = user_knowledge.compute_user_knowledge(user["id"])
+
+    assert knowledge.key_enabled("complexity") is False
+    assert knowledge.value("complexity") == 3
+    assert knowledge.active_value("complexity") is None
+    block = knowledge.as_prompt_block()
+    assert block is not None
+    assert "Preferred difficulty" not in block
+    merged, applied = user_knowledge.apply_knowledge_defaults({}, knowledge)
+    assert merged == {}
+    assert applied == []
+
+    assert auth.set_user_knowledge_key_enabled(user["id"], "complexity", True) is True
+    knowledge = user_knowledge.compute_user_knowledge(user["id"])
+
+    assert knowledge.active_value("complexity") == 3
+    block = knowledge.as_prompt_block()
+    assert block is not None
+    assert "Preferred difficulty" in block
+
+
+def test_disabled_key_is_left_out_of_the_prompt_and_defaults() -> None:
+    user = auth.create_user("rider", "password123")
+    for fit in ("right", "too_long"):
+        ride_id = _ride(user["id"], difficulty="Hard")
+        _feedback(
+            ride_id,
+            user_id=user["id"],
+            effort="too_hard",
+            distance_fit=fit,
+        )
+    assert auth.set_user_knowledge_key_enabled(user["id"], "complexity", False) is True
+
+    knowledge = user_knowledge.compute_user_knowledge(user["id"])
+    block = knowledge.as_prompt_block()
+
+    assert block is not None
+    assert "Preferred difficulty" not in block
+    assert "Distance tolerance" in block
+    merged, applied = user_knowledge.apply_knowledge_defaults({}, knowledge)
+    assert "complexity" not in merged
+    assert "distance_flex_percent" in merged
+    assert "complexity" not in applied
+    assert "distance_flex_percent" in applied
+
+
 def test_apply_defaults_only_fills_absent_arguments() -> None:
     entry = user_knowledge.KnowledgeEntry(
         label="Preferred difficulty", value=4, rationale="test", sample_size=3

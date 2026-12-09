@@ -16,12 +16,14 @@
 
 from __future__ import annotations
 
+from typing import Any
 from unittest.mock import patch
 
 import pytest
 
 from bikescout.tools.gonogo import (
     _duration_slots,
+    apply_ground_truth_bias,
     calculate_ride_windows,
     _clean_weather_value,
     explain_verdict,
@@ -305,3 +307,71 @@ class TestPlanner:
 
         assert result["status"] == "Error"
         assert "Tactical Planner failed" in result["message"]
+
+
+def _gonogo_result(score: str, verdict: str, color: str, mud_mm: str) -> dict[str, Any]:
+    try:
+        mud_score = float(mud_mm.removesuffix("mm"))
+    except ValueError:
+        mud_score = None
+    return {
+        "status": "Success",
+        "metadata": {"surface_type": "clay", "mud_model_confidence": "low-medium"},
+        "planner_report": {
+            "verdict": verdict,
+            "tactical_color": color,
+            "confidence_score": score,
+            "best_window": "09:00 - 11:00",
+            "environmental_briefing": {
+                "message": "Caution: mud index is 2.00 mm",
+                "mud_score_mm": mud_score,
+                "mud_available": mud_score is not None,
+            },
+            "mud_risk_impact": mud_mm,
+        },
+    }
+
+
+def test_apply_ground_truth_bias_escalates_mud_and_recomputes_verdict() -> None:
+    result = _gonogo_result("76.0/100", "GO", "GREEN", "2.00mm")
+
+    changed = apply_ground_truth_bias(result, wetter=True)
+
+    assert changed is True
+    report = result["planner_report"]
+    assert report["mud_risk_impact"] == "4.00mm"
+    assert report["mud_risk_impact_baseline"] == "2.00mm"
+    assert report["confidence_score"] == "74.8/100"
+    assert report["confidence_score_baseline"] == "76.0/100"
+    assert report["verdict"] == "CAUTION"
+    assert report["verdict_baseline"] == "GO"
+    assert report["tactical_color"] == "YELLOW"
+    assert report["environmental_briefing"]["mud_score_mm"] == 4.0
+    assert "wetter than forecast" in report["environmental_briefing"]["message"]
+    assert result["metadata"]["mud_model_confidence"] == "low"
+    assert result["metadata"]["ground_truth_bias"] == "wetter_than_forecast"
+
+
+def test_apply_ground_truth_bias_bounded_at_extreme() -> None:
+    result = _gonogo_result("90.0/100", "GO", "GREEN", "25.00mm")
+
+    changed = apply_ground_truth_bias(result, wetter=True)
+
+    assert changed is True
+    report = result["planner_report"]
+    assert report["mud_risk_impact"] == "25.00mm"
+    assert "mud_risk_impact_baseline" not in report
+    assert report["verdict"] == "GO"
+    assert result["metadata"]["mud_model_confidence"] == "low"
+    assert result["metadata"]["ground_truth_threshold_shift"] == "one_category_lower"
+
+
+def test_apply_ground_truth_bias_ignores_dry_bias_and_unavailable_mud() -> None:
+    wetter = False
+    dry_result = _gonogo_result("80.0/100", "GO", "GREEN", "10.00mm")
+    unavailable = _gonogo_result("80.0/100", "GO", "GREEN", "Unavailable")
+
+    assert apply_ground_truth_bias(dry_result, wetter=wetter) is False
+    assert dry_result["planner_report"]["mud_risk_impact"] == "10.00mm"
+    assert apply_ground_truth_bias(unavailable, wetter=True) is False
+    assert unavailable["planner_report"]["mud_risk_impact"] == "Unavailable"

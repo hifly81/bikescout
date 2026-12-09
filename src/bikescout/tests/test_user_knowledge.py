@@ -353,6 +353,17 @@ def test_apply_mud_ground_truth_escalates_severity_and_lowers_confidence() -> No
                 }
             }
         },
+        "ride_window_planner": {
+            "status": "Success",
+            "metadata": {"mud_model_confidence": "low-medium"},
+            "planner_report": {
+                "verdict": "GO",
+                "tactical_color": "GREEN",
+                "confidence_score": "76.0/100",
+                "environmental_briefing": {"message": "Caution: mud index is 2.00 mm"},
+                "mud_risk_impact": "2.00mm",
+            },
+        },
         "warnings": [],
     }
 
@@ -376,6 +387,10 @@ def test_apply_mud_ground_truth_escalates_severity_and_lowers_confidence() -> No
         "traction_risk": "Medium",
         "trail_damage_risk": "Medium",
     }
+    gonogo = result["ride_window_planner"]
+    assert gonogo["planner_report"]["verdict"] == "CAUTION"
+    assert gonogo["planner_report"]["mud_risk_impact"] == "4.00mm"
+    assert gonogo["metadata"]["ground_truth_bias"] == "wetter_than_forecast"
 
 
 def test_apply_mud_ground_truth_ignores_when_not_wet_bias() -> None:

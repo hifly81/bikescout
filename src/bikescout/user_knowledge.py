@@ -43,6 +43,7 @@ from bikescout.ride_log import (
     EFFORT_OPTIONS,
     MUD_ACTUAL_INDEX,
 )
+from bikescout.tools.gonogo import apply_ground_truth_bias as apply_gonogo_ground_truth
 from bikescout.tools.mud import apply_ground_truth_bias
 
 MIN_CALIBRATION_SAMPLES = 2
@@ -1010,6 +1011,9 @@ def apply_mud_ground_truth(result: dict[str, Any], knowledge: RiderKnowledge, zo
     if changed:
         _sync_mud_intelligence(result, mud)
         _lift_mud_warning(result, mud)
+    gonogo = result.get("ride_window_planner")
+    if isinstance(gonogo, dict):
+        changed = apply_gonogo_ground_truth(gonogo, wetter=True) or changed
     return changed
 
 

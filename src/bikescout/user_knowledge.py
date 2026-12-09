@@ -41,6 +41,7 @@ from bikescout.ride_log import (
     CONDITION_OPTIONS,
     DISTANCE_FIT_OPTIONS,
     EFFORT_OPTIONS,
+    MUD_ACTUAL_INDEX,
 )
 
 MIN_CALIBRATION_SAMPLES = 2
@@ -50,6 +51,14 @@ MIN_ZONE_SAMPLES = 3
 MAX_FEEDBACK_ROWS = 40
 SWEAT_RATE_STEP_ML = 50.0
 CLIMB_RATIO_THRESHOLD_M_PER_KM = 20.0
+MUD_GROUND_TRUTH_THRESHOLD = 0.2
+MUD_LABEL_INDEX = {
+    "low": 0.2,
+    "medium": 0.45,
+    "high": 0.75,
+    "extreme": 1.0,
+}
+OFFROAD_BIKE_TYPES = frozenset({"mtb", "gravel", "enduro", "e-mtb"})
 
 KNOWLEDGE_KEYS = (
     "complexity",
@@ -59,6 +68,7 @@ KNOWLEDGE_KEYS = (
     "sweat_rate_ml_per_hour",
     "mud_sensitivity",
     "battery_drain_factor",
+    "mud_ground_truth",
 )
 
 # Only keys that are real planner arguments may be filled deterministically.
@@ -81,6 +91,11 @@ CLIMB_SENSITIVITY_LABELS = {
     "normal": "feedback on hilly routes is mixed: keep the current caution",
     "low": "hilly routes have been handled well: climb load is not a limiting factor",
 }
+MUD_GROUND_TRUTH_LABELS = {
+    "dry": "drier than forecast: the forecast may be pessimistic here",
+    "normal": "close to forecast",
+    "wet": "wetter than forecast: treat mud risk as a lower bound and lower confidence",
+}
 
 
 @dataclass(frozen=True)
@@ -99,8 +114,10 @@ class RiderKnowledge:
 
     ``entries`` holds account-wide values. ``bike_entries`` and ``zone_entries``
     hold refinements that only apply when the planner knows the bike type or
-    the ride area. Context-specific values win over account-wide ones, and the
-    account-wide value remains the fallback when a context has too few samples.
+    the ride area. ``terrain_entries`` holds area/soil ground-truth refinements
+    for mud, keyed as ``"<area>|<soil>"``. Context-specific values win over
+    account-wide ones, and the account-wide value remains the fallback when a
+    context has too few samples.
     """
 
     enabled: bool
@@ -108,6 +125,7 @@ class RiderKnowledge:
     entries: Mapping[str, KnowledgeEntry]
     bike_entries: Mapping[str, Mapping[str, KnowledgeEntry]] = field(default_factory=dict)
     zone_entries: Mapping[str, Mapping[str, KnowledgeEntry]] = field(default_factory=dict)
+    terrain_entries: Mapping[str, Mapping[str, KnowledgeEntry]] = field(default_factory=dict)
     disabled_keys: frozenset[str] = field(default_factory=frozenset)
 
     def value(self, key: str) -> Any:
@@ -204,8 +222,6 @@ class RiderKnowledge:
         if not self.enabled:
             return None
         entries = self.resolved_entries(bike_type=bike_type, zone=zone)
-        if not self.has_signal(bike_type=bike_type, zone=zone):
-            return None
         lines = [
             "Learned rider defaults from past rides. Use them only as defaults;",
             "any explicit request in the conversation overrides them.",
@@ -230,10 +246,36 @@ class RiderKnowledge:
             value_lines.append(
                 f"- {entry.label}: {format_knowledge_value(key, entry.value)} ({entry.rationale})"
             )
+        value_lines.extend(self._terrain_prompt_lines(bike_type=bike_type, zone=zone))
         if not value_lines:
             return None
         lines.extend(value_lines)
         return "\n".join(lines)
+
+    def _terrain_prompt_lines(
+        self,
+        *,
+        bike_type: str | None = None,
+        zone: str | None = None,
+    ) -> list[str]:
+        """Render area/soil mud ground truth for the mission's area."""
+        area = zone_key(zone)
+        if area is None or not _is_offroad_type(bike_type):
+            return []
+        lines: list[str] = []
+        for terrain, scoped in sorted(self.terrain_entries.items()):
+            area_name, _, soil = terrain.partition("|")
+            if area_name != area:
+                continue
+            entry = scoped.get("mud_ground_truth")
+            if entry is None or not self.key_enabled("mud_ground_truth"):
+                continue
+            lines.append(
+                f"- Mud ground truth, {area_name} / {soil}: "
+                f"{format_knowledge_value('mud_ground_truth', entry.value)} "
+                f"({entry.rationale})"
+            )
+        return lines
 
 
 def format_knowledge_value(key: str, value: Any) -> str:
@@ -248,6 +290,8 @@ def format_knowledge_value(key: str, value: Any) -> str:
         if delta == 0:
             return "matches plan"
         return f"{delta:+d}% vs plan"
+    if key == "mud_ground_truth":
+        return MUD_GROUND_TRUTH_LABELS.get(str(value), str(value))
     if key in {"mud_sensitivity", "climb_sensitivity"}:
         return str(value)
     return str(value)
@@ -291,6 +335,62 @@ def _ride_is_ebike(row: Mapping[str, Any]) -> bool:
         if _is_ebike_type(args.get("bike_type")) or args.get("is_ebike") is True:
             return True
     return False
+
+
+def _is_offroad_type(bike_type: Any) -> bool:
+    key = _bike_key(bike_type)
+    if key is None:
+        # The planner defaults to MTB when the discipline is unknown.
+        return True
+    return key in OFFROAD_BIKE_TYPES
+
+
+def _planned_mud(row: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    result = row.get("result")
+    if not isinstance(result, Mapping):
+        return None
+    conditions = result.get("conditions")
+    if not isinstance(conditions, Mapping):
+        return None
+    mud = conditions.get("mud_risk")
+    return mud if isinstance(mud, Mapping) else None
+
+
+def _planned_mud_label(row: Mapping[str, Any]) -> str | None:
+    mud = _planned_mud(row)
+    if mud is None:
+        return None
+    tactical = mud.get("tactical_analysis")
+    if not isinstance(tactical, Mapping):
+        return None
+    label = str(tactical.get("mud_risk_score") or "").strip().lower()
+    return label if label in MUD_LABEL_INDEX else None
+
+
+def _planned_mud_soil(row: Mapping[str, Any]) -> str | None:
+    mud = _planned_mud(row)
+    if mud is None:
+        return None
+    tactical = mud.get("tactical_analysis")
+    if isinstance(tactical, Mapping):
+        surface = str(tactical.get("surface_type") or "").strip().casefold()
+        if surface:
+            return surface
+    environment = mud.get("environmental_context")
+    if isinstance(environment, Mapping):
+        drainage = str(environment.get("soil_drainage_class") or "").strip().casefold()
+        if drainage:
+            return drainage
+    return None
+
+
+def terrain_key(row: Mapping[str, Any]) -> str | None:
+    """Return the ``"<area>|<soil>"`` key used for mud ground truth."""
+    area = zone_key(row.get("location_name"))
+    soil = _planned_mud_soil(row)
+    if area is None or soil is None:
+        return None
+    return f"{area}|{soil}"
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -389,8 +489,8 @@ def _load_feedback_rows(user_id: int, reset_at: str | None) -> list[dict[str, An
             SELECT
                 r.id, r.bike_type, r.difficulty, r.distance_km, r.ascent_m,
                 r.location_name, r.raw_args_json, r.effective_args_json,
-                f.created_at AS feedback_at, f.route_fit, f.conditions,
-                f.fueling, f.effort, f.distance_fit, f.battery_fit, f.rating
+                r.result_json, f.created_at AS feedback_at, f.route_fit, f.conditions,
+                f.fueling, f.effort, f.distance_fit, f.battery_fit, f.mud_actual, f.rating
             FROM ride_feedback AS f
             JOIN rides AS r ON r.id = f.ride_id
             WHERE r.user_id = ?
@@ -417,6 +517,7 @@ def _load_feedback_rows(user_id: int, reset_at: str | None) -> list[dict[str, An
                 "location_name": row["location_name"],
                 "raw_args": _json_load(row["raw_args_json"]),
                 "effective_args": _json_load(row["effective_args_json"]),
+                "result": _json_load(row["result_json"]),
                 "feedback_at": feedback_at,
                 "route_fit": row["route_fit"],
                 "conditions": row["conditions"],
@@ -424,6 +525,7 @@ def _load_feedback_rows(user_id: int, reset_at: str | None) -> list[dict[str, An
                 "effort": row["effort"],
                 "distance_fit": row["distance_fit"],
                 "battery_fit": row["battery_fit"],
+                "mud_actual": row["mud_actual"],
                 "rating": row["rating"],
             }
         )
@@ -673,6 +775,44 @@ def _battery_entry(
     )
 
 
+def _mud_ground_truth_entry(
+    rows: list[dict[str, Any]], *, min_samples: int = MIN_CONTEXT_SAMPLES
+) -> KnowledgeEntry | None:
+    """Compare explicit actual mud with the stored mud forecast for one area/soil."""
+    deltas: list[float] = []
+    wetter = 0
+    for row in rows:
+        if not _is_offroad_type(row.get("bike_type")):
+            continue
+        actual = MUD_ACTUAL_INDEX.get(str(row.get("mud_actual") or ""))
+        label = _planned_mud_label(row)
+        forecast = MUD_LABEL_INDEX.get(label) if label is not None else None
+        if actual is None or forecast is None:
+            continue
+        delta = actual - forecast
+        deltas.append(delta)
+        if delta > 0:
+            wetter += 1
+    if len(deltas) < min_samples:
+        return None
+    mean = sum(deltas) / len(deltas)
+    if mean >= MUD_GROUND_TRUTH_THRESHOLD:
+        value = "wet"
+    elif mean <= -MUD_GROUND_TRUTH_THRESHOLD:
+        value = "dry"
+    else:
+        value = "normal"
+    return KnowledgeEntry(
+        label="Mud ground truth",
+        value=value,
+        rationale=(
+            f"{wetter} of {len(deltas)} rides in this area/soil ran wetter than the forecast; "
+            f"mean gap {mean:+.2f}"
+        ),
+        sample_size=len(deltas),
+    )
+
+
 def _compute_entries(rows: list[dict[str, Any]], *, min_samples: int) -> dict[str, KnowledgeEntry]:
     entries: dict[str, KnowledgeEntry] = {}
     candidates = (
@@ -743,6 +883,15 @@ def compute_user_knowledge(user_id: int) -> RiderKnowledge:
         scoped = _compute_entries(group, min_samples=MIN_ZONE_SAMPLES)
         if scoped:
             zone_entries[zone] = scoped
+    terrain_entries: dict[str, dict[str, KnowledgeEntry]] = {}
+    for terrain, group in _group_rows(
+        rows,
+        terrain_key,
+        min_rows=MIN_CONTEXT_SAMPLES,
+    ).items():
+        entry = _mud_ground_truth_entry(group, min_samples=MIN_CONTEXT_SAMPLES)
+        if entry is not None:
+            terrain_entries[terrain] = {"mud_ground_truth": entry}
 
     return RiderKnowledge(
         enabled=enabled,
@@ -750,6 +899,7 @@ def compute_user_knowledge(user_id: int) -> RiderKnowledge:
         entries=entries,
         bike_entries=bike_entries,
         zone_entries=zone_entries,
+        terrain_entries=terrain_entries,
         disabled_keys=disabled_keys,
     )
 
@@ -779,6 +929,73 @@ def apply_knowledge_defaults(
     return merged, applied
 
 
+def apply_mud_ground_truth(result: dict[str, Any], knowledge: RiderKnowledge, zone: Any) -> bool:
+    """Annotate a mud result when local ground truth says this area/soil runs wetter.
+
+    This does not alter TAEL coefficients or thresholds. It lowers reported
+    confidence and adds an explicit warning so the user treats the estimate as a
+    lower bound for that area and soil.
+    """
+    if not knowledge.enabled or not knowledge.key_enabled("mud_ground_truth"):
+        return False
+    area = zone_key(zone)
+    if area is None:
+        return False
+    conditions = result.get("conditions")
+    if not isinstance(conditions, dict):
+        return False
+    mud = conditions.get("mud_risk")
+    if not isinstance(mud, dict) or mud.get("status") != "Success":
+        return False
+    tactical = mud.get("tactical_analysis")
+    if not isinstance(tactical, dict):
+        return False
+    soil = str(tactical.get("surface_type") or "").strip().casefold()
+    if not soil:
+        env = mud.get("environmental_context")
+        soil = (
+            str(env.get("soil_drainage_class") or "").strip().casefold()
+            if isinstance(env, dict)
+            else ""
+        )
+    if not soil:
+        return False
+    entry = knowledge.terrain_entries.get(f"{area}|{soil}", {}).get("mud_ground_truth")
+    if entry is None or entry.value != "wet":
+        return False
+
+    metadata = mud.setdefault("metadata", {})
+    if isinstance(metadata, dict):
+        metadata["model_confidence"] = "low"
+        reason = str(metadata.get("model_confidence_reason") or "").strip()
+        suffix = (
+            "Local post-ride ground truth in this area/soil was wetter than forecast; "
+            "treat this estimate as a lower bound."
+        )
+        metadata["model_confidence_reason"] = f"{reason} {suffix}".strip() if reason else suffix
+        metadata["ground_truth_bias"] = "wetter_than_forecast"
+        metadata["ground_truth_rationale"] = entry.rationale
+
+    warnings = result.setdefault("warnings", [])
+    if isinstance(warnings, list):
+        message = (
+            "Recent rides in this area and soil were wetter than the mud forecast. "
+            "Use the mud score as a lower bound and plan more conservatively."
+        )
+        if not any(
+            isinstance(w, dict) and w.get("code") == "mud_ground_truth_wet_bias" for w in warnings
+        ):
+            warnings.append(
+                {
+                    "code": "mud_ground_truth_wet_bias",
+                    "severity": "warning",
+                    "source": "rider_knowledge",
+                    "message": message,
+                }
+            )
+    return True
+
+
 __all__ = [
     "CLIMB_RATIO_THRESHOLD_M_PER_KM",
     "KNOWLEDGE_DEFAULT_KEYS",
@@ -788,5 +1005,6 @@ __all__ = [
     "apply_knowledge_defaults",
     "compute_user_knowledge",
     "format_knowledge_value",
+    "terrain_key",
     "zone_key",
 ]

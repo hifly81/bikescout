@@ -258,6 +258,33 @@ def test_feedback_stores_battery_fit_and_rejects_unknown_values() -> None:
         )
 
 
+def test_feedback_stores_mud_actual_and_rejects_unknown_values() -> None:
+    ride_id = ride_log.save_ride(prompt="Loop", briefing="Done", result=_result())
+    feedback = ride_log.save_feedback(
+        ride_id,
+        route_fit="close",
+        conditions="mixed",
+        fueling="right",
+        mud_actual="very_muddy",
+        rating=2,
+    )
+
+    assert feedback["mud_actual"] == "very_muddy"
+    stored = ride_log.get_feedback(ride_id)
+    assert stored is not None
+    assert stored["mud_actual"] == "very_muddy"
+
+    with pytest.raises(ValueError, match="mud actual"):
+        ride_log.save_feedback(
+            ride_id,
+            route_fit="close",
+            conditions="mixed",
+            fueling="right",
+            mud_actual="swamp",
+            rating=2,
+        )
+
+
 def test_rides_are_scoped_by_user() -> None:
     first = ride_log.save_ride(user_id=1, prompt="First", briefing="Done", result=_result())
     second = ride_log.save_ride(user_id=2, prompt="Second", briefing="Done", result=_result())

@@ -344,6 +344,38 @@ class TestAppScript:
         assert feedback is not None
         assert feedback["battery_fit"] == "more"
 
+    def test_ride_log_mud_actual_feedback_for_mtb(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        ride_id = ride_log.save_ride(
+            user_id=1,
+            prompt="30 km MTB loop near Finale",
+            briefing="Mission briefing",
+            result={"status": "Success", "info": {"distance_km": 30.0}},
+            location_name="Finale Ligure",
+            bike_type="mtb",
+        )
+
+        at = _new_app()
+        at.session_state["workspace_tab_selector"] = "Ride Log"
+        at.run()
+
+        assert not at.exception
+        assert at.segmented_control(key=f"ride_feedback_mud_actual_{ride_id}")
+
+        at.segmented_control(key=f"ride_feedback_route_fit_{ride_id}").set_value("matched")
+        at.segmented_control(key=f"ride_feedback_effort_{ride_id}").set_value("right")
+        at.segmented_control(key=f"ride_feedback_distance_{ride_id}").set_value("right")
+        at.segmented_control(key=f"ride_feedback_conditions_{ride_id}").set_value("off")
+        at.segmented_control(key=f"ride_feedback_fueling_{ride_id}").set_value("right")
+        at.segmented_control(key=f"ride_feedback_mud_actual_{ride_id}").set_value("very_muddy")
+        at.feedback(key=f"ride_feedback_rating_{ride_id}").set_value(3)
+        at.form_submit_button[0].click().run()
+
+        assert not at.exception
+        feedback = ride_log.get_feedback(ride_id, user_id=1)
+        assert feedback is not None
+        assert feedback["mud_actual"] == "very_muddy"
+
     def test_ride_log_tab_deletes_selected_ride(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         ride_id = ride_log.save_ride(

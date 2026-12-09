@@ -97,6 +97,7 @@ from bikescout.ride_log import (
     DISTANCE_FIT_OPTIONS,
     EFFORT_OPTIONS,
     FUELING_OPTIONS,
+    MUD_ACTUAL_OPTIONS,
     ROUTE_FIT_OPTIONS,
     delete_ride,
     export_rides,
@@ -113,7 +114,11 @@ from bikescout.tools.bike_setup import (
     default_rim_internal_width_mm,
     default_tire_width_mm,
 )
-from bikescout.user_knowledge import compute_user_knowledge, zone_key
+from bikescout.user_knowledge import (
+    apply_mud_ground_truth,
+    compute_user_knowledge,
+    zone_key,
+)
 
 
 st.set_page_config(
@@ -655,6 +660,12 @@ def execute_plan_request(plan_request: dict) -> tuple[str, bool]:
         if gonogo_error:
             res_data["ride_window_planner_error"] = gonogo_error
 
+        apply_mud_ground_truth(
+            res_data,
+            compute_user_knowledge(_current_user_id()),
+            getattr(geo, "display_name", start_location),
+        )
+
         _persist_ride(
             prompt=_guided_plan_prompt(plan_request, res_data),
             briefing="Mission generated successfully.",
@@ -1051,6 +1062,12 @@ def process_local_mcp_request(
                 res_data["ride_window_planner"] = gonogo_result
             if gonogo_error:
                 res_data["ride_window_planner_error"] = gonogo_error
+
+            apply_mud_ground_truth(
+                res_data,
+                compute_user_knowledge(_current_user_id()),
+                str(display_name or extract_location_hint(user_input) or ""),
+            )
 
             log_payload("ENGINE_RESPONSE", res_data)
             log_advisories(res_data.get("warnings"))
@@ -1498,7 +1515,19 @@ def _render_ride_feedback_form(ride: dict[str, Any]) -> None:
         "as_planned": "As planned",
         "more": "More than planned",
     }
+    mud_actual_labels = {
+        "dry": "Dry",
+        "damp": "Damp",
+        "muddy": "Muddy",
+        "very_muddy": "Very muddy",
+    }
     is_ebike_ride = normalize_bike_type(ride.get("bike_type"))[1]
+    is_offroad_ride = normalize_bike_type(ride.get("bike_type"))[0] in {
+        "mtb",
+        "gravel",
+        "enduro",
+        "e-mtb",
+    }
 
     st.markdown("### Post-ride feedback")
     if existing:
@@ -1519,6 +1548,10 @@ def _render_ride_feedback_form(ride: dict[str, Any]) -> None:
         if existing.get("battery_fit"):
             saved_parts.append(
                 f"battery **{_feedback_option_label(battery_labels, existing.get('battery_fit'))}**"
+            )
+        if existing.get("mud_actual"):
+            saved_parts.append(
+                f"actual mud **{_feedback_option_label(mud_actual_labels, existing.get('mud_actual'))}**"
             )
         saved_parts.append(f"rating **{existing.get('rating')}/5**")
         st.info(
@@ -1604,6 +1637,23 @@ def _render_ride_feedback_form(ride: dict[str, Any]) -> None:
                 ),
             )
 
+        mud_actual: str | None = None
+        if is_offroad_ride:
+            mud_actual = cast(
+                str | None,
+                st.segmented_control(
+                    "Actual mud (ground truth)",
+                    options=list(MUD_ACTUAL_OPTIONS),
+                    format_func=lambda value: _feedback_option_label(mud_actual_labels, value),
+                    default=existing.get("mud_actual") if existing else None,
+                    key=f"ride_feedback_mud_actual_{ride_id}",
+                    help=(
+                        "Optional. Use this when the real trail was clearly drier or muddier "
+                        "than the forecast. It calibrates mud guidance for the same area and soil."
+                    ),
+                ),
+            )
+
         rating_default = None
         if existing and isinstance(existing.get("rating"), int):
             rating_default = max(0, min(4, int(existing["rating"]) - 1))
@@ -1643,6 +1693,7 @@ def _render_ride_feedback_form(ride: dict[str, Any]) -> None:
             effort=effort,
             distance_fit=distance_fit,
             battery_fit=battery_fit,
+            mud_actual=mud_actual,
             rating=int(rating_selection) + 1,
             note=note.strip() or None,
         )

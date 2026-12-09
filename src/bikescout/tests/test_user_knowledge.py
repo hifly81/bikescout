@@ -55,6 +55,7 @@ def _feedback(
     conditions: str | None = None,
     fueling: str | None = None,
     battery_fit: str | None = None,
+    mud_actual: str | None = None,
 ) -> None:
     ride_log.save_feedback(
         ride_id,
@@ -65,6 +66,7 @@ def _feedback(
         effort=effort,
         distance_fit=distance_fit,
         battery_fit=battery_fit,
+        mud_actual=mud_actual,
         rating=4,
     )
 
@@ -268,6 +270,112 @@ def test_battery_knowledge_only_appears_in_e_bike_prompts() -> None:
     assert ebike_block is not None
     assert "Battery use vs estimate" in ebike_block
     assert "+20% vs plan" in ebike_block
+
+
+def _mud_ride(user_id: int, *, soil: str = "clay", score: str = "Low") -> int:
+    return ride_log.save_ride(
+        user_id=user_id,
+        prompt="Mud ride",
+        briefing="Briefing",
+        result={
+            "status": "Success",
+            "info": {"distance_km": 30.0, "difficulty": "Moderate", "ascent_m": 300},
+            "conditions": {
+                "mud_risk": {
+                    "status": "Success",
+                    "metadata": {"model_confidence": "low", "model_confidence_reason": "base"},
+                    "tactical_analysis": {"mud_risk_score": score, "surface_type": soil},
+                    "environmental_context": {"soil_drainage_class": soil},
+                }
+            },
+        },
+        bike_type="mtb",
+        location_name="Finale Ligure, Italy",
+    )
+
+
+def test_mud_ground_truth_learns_wetter_area_soil_bias() -> None:
+    user = auth.create_user("rider", "password123")
+    for _ in range(2):
+        ride_id = _mud_ride(user["id"], soil="clay", score="Low")
+        _feedback(ride_id, user_id=user["id"], mud_actual="very_muddy")
+
+    knowledge = user_knowledge.compute_user_knowledge(user["id"])
+
+    assert "mud_ground_truth" in knowledge.terrain_entries["finale ligure|clay"]
+    entry = knowledge.terrain_entries["finale ligure|clay"]["mud_ground_truth"]
+    assert entry.value == "wet"
+    block = knowledge.as_prompt_block(bike_type="mtb", zone="Finale Ligure, Italy")
+    assert block is not None
+    assert "Mud ground truth" in block
+    assert "finale ligure / clay" in block
+
+
+def test_mud_ground_truth_not_shown_for_road_prompt() -> None:
+    user = auth.create_user("rider", "password123")
+    for _ in range(2):
+        ride_id = _mud_ride(user["id"], soil="clay", score="Low")
+        _feedback(ride_id, user_id=user["id"], mud_actual="very_muddy")
+
+    knowledge = user_knowledge.compute_user_knowledge(user["id"])
+
+    block = knowledge.as_prompt_block(bike_type="road", zone="Finale Ligure, Italy")
+    assert block is None or "Mud ground truth" not in block
+
+
+def test_apply_mud_ground_truth_lowers_confidence_and_warns() -> None:
+    user = auth.create_user("rider", "password123")
+    for _ in range(2):
+        ride_id = _mud_ride(user["id"], soil="clay", score="Low")
+        _feedback(ride_id, user_id=user["id"], mud_actual="very_muddy")
+    knowledge = user_knowledge.compute_user_knowledge(user["id"])
+    result = {
+        "conditions": {
+            "mud_risk": {
+                "status": "Success",
+                "metadata": {"model_confidence": "low-medium", "model_confidence_reason": "base"},
+                "tactical_analysis": {"mud_risk_score": "Low", "surface_type": "clay"},
+            }
+        },
+        "warnings": [],
+    }
+
+    changed = user_knowledge.apply_mud_ground_truth(result, knowledge, "Finale Ligure, Italy")
+
+    assert changed is True
+    mud = result["conditions"]["mud_risk"]
+    assert mud["metadata"]["model_confidence"] == "low"
+    assert "lower bound" in mud["metadata"]["model_confidence_reason"]
+    assert mud["metadata"]["ground_truth_bias"] == "wetter_than_forecast"
+    assert any(w["code"] == "mud_ground_truth_wet_bias" for w in result["warnings"])
+
+
+def test_apply_mud_ground_truth_ignores_when_not_wet_bias() -> None:
+    entry = user_knowledge.KnowledgeEntry(
+        label="Mud ground truth", value="dry", rationale="ok", sample_size=2
+    )
+    knowledge = user_knowledge.RiderKnowledge(
+        enabled=True,
+        sample_size=2,
+        entries={},
+        terrain_entries={"finale ligure|clay": {"mud_ground_truth": entry}},
+    )
+    result = {
+        "conditions": {
+            "mud_risk": {
+                "status": "Success",
+                "metadata": {"model_confidence": "low-medium"},
+                "tactical_analysis": {"surface_type": "clay"},
+            }
+        },
+        "warnings": [],
+    }
+
+    changed = user_knowledge.apply_mud_ground_truth(result, knowledge, "Finale Ligure, Italy")
+
+    assert changed is False
+    assert result["conditions"]["mud_risk"]["metadata"]["model_confidence"] == "low-medium"
+    assert result["warnings"] == []
 
 
 def test_knowledge_is_scoped_to_the_owner() -> None:

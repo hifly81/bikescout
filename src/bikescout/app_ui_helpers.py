@@ -1112,6 +1112,7 @@ def _knowledge_key_entries(knowledge: RiderKnowledge) -> dict[str, KnowledgeEntr
             for scoped in (
                 *knowledge.bike_entries.values(),
                 *knowledge.zone_entries.values(),
+                *knowledge.terrain_entries.values(),
             ):
                 scoped_entry = scoped.get(key)
                 if scoped_entry is not None:
@@ -1132,6 +1133,10 @@ def _knowledge_origin(knowledge: RiderKnowledge, key: str) -> str:
     for zone, entries in sorted(knowledge.zone_entries.items()):
         if key in entries:
             return f"area {zone.title()}"
+    for terrain, entries in sorted(knowledge.terrain_entries.items()):
+        if key in entries:
+            area, _, soil = terrain.partition("|")
+            return f"area {area.title()} / {soil}"
     return "learned"
 
 
@@ -1165,7 +1170,12 @@ def render_rider_knowledge_panel(user: Mapping[str, Any]) -> None:
             "requests in the planner always win. Values are refined per bike and area "
             "when enough feedback exists."
         )
-        has_any = bool(knowledge.entries or knowledge.bike_entries or knowledge.zone_entries)
+        has_any = bool(
+            knowledge.entries
+            or knowledge.bike_entries
+            or knowledge.zone_entries
+            or knowledge.terrain_entries
+        )
         if not has_any:
             st.info("Add post-ride feedback in Ride Log to start calibration.")
         else:
@@ -1187,6 +1197,9 @@ def render_rider_knowledge_panel(user: Mapping[str, Any]) -> None:
                 render_refinement(f"By bike — {bike}", entries)
             for zone, entries in sorted(knowledge.zone_entries.items()):
                 render_refinement(f"By area — {zone.title()}", entries)
+            for terrain, entries in sorted(knowledge.terrain_entries.items()):
+                area, _, soil = terrain.partition("|")
+                render_refinement(f"By area and soil — {area.title()} / {soil}", entries)
 
         enabled = st.toggle(
             "Use learned calibration",

@@ -144,7 +144,7 @@
             <li>model confidence is capped at <code>low</code> and an explicit warning is emitted;</li>
             <li>the Go/No-Go planner raises the audible mud index to the same next-category floor, re-applies its mud penalty and recomputes the verdict from the published cut-offs.</li>
         </ul>
-        <p>The global coefficients and configured threshold values are not changed, no model weights are trained, and the raw moisture index, baseline labels and previous verdict stay visible in metadata for provenance. Explicit user requests and guided-form values always win. Feedback that says an area is drier than forecast does not make the estimate more optimistic.</p>
+        <p>The global coefficients and configured threshold values are not changed, no model weights are trained, and the raw moisture index, baseline labels and previous verdict stay visible in metadata for provenance. The same adjustment is applied inside the MCP tools (<code>trail_scout</code>, <code>trail_scout_simple</code>, <code>ride_window_planner</code>) when they can bind the signed-in app, <code>BIKESCOUT_USER</code> or the single local account, so agents and the GUI return the same conservative estimate. Explicit user requests and guided-form values always win. Feedback that says an area is drier than forecast does not make the estimate more optimistic.</p>
 
         <div class="mt-16 flex flex-wrap gap-4">
             <span class="bg-slate-900 border border-slate-700 px-3 py-1 text-[10px] mono uppercase text-slate-400">#Weather-History</span>

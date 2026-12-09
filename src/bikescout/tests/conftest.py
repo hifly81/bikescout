@@ -16,7 +16,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import pytest
+
+from bikescout import user_knowledge
 
 
 @pytest.fixture(autouse=True)
@@ -24,6 +28,14 @@ def _disable_langfuse(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     """Keep the test suite offline and away from the real ride log."""
     monkeypatch.setenv("BIKESCOUT_LANGFUSE_ENABLED", "0")
     monkeypatch.setenv("BIKESCOUT_RIDE_LOG_PATH", str(tmp_path / "ride_log.sqlite"))
+
+
+@pytest.fixture(autouse=True)
+def _reset_knowledge_context() -> Iterator[None]:
+    """Keep the tool-level account/area context from leaking between tests."""
+    user_knowledge.set_active_knowledge_user(None)
+    yield
+    user_knowledge.set_active_knowledge_user(None)
 
 
 @pytest.fixture

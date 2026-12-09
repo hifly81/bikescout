@@ -23,6 +23,7 @@ from unittest.mock import patch
 
 import pytest
 
+from bikescout import auth, ride_log
 from bikescout.mcp_server import (
     _ride_window_temperature,
     analyze_gpx_track,
@@ -521,3 +522,124 @@ class TestMcpServer:
         assert "trail_scout failed with status=Error" in captured.err
         assert "Traceback (most recent call last)" in captured.err
         assert "RuntimeError: routing exploded" in captured.err
+
+
+def _seed_mud_ground_truth(user_id: int, *, latitude: float, longitude: float) -> None:
+    for _ in range(2):
+        ride_id = ride_log.save_ride(
+            user_id=user_id,
+            prompt="Mud ride",
+            briefing="Briefing",
+            result={
+                "status": "Success",
+                "info": {"distance_km": 30.0, "ascent_m": 300, "difficulty": "Moderate"},
+                "conditions": {
+                    "mud_risk": {
+                        "status": "Success",
+                        "metadata": {"model_confidence": "low"},
+                        "tactical_analysis": {"mud_risk_score": "Low", "surface_type": "clay"},
+                        "environmental_context": {"soil_drainage_class": "clay"},
+                    }
+                },
+            },
+            bike_type="mtb",
+            location_name="Finale Ligure, Italy",
+            raw_args={"latitude": latitude, "longitude": longitude},
+        )
+        ride_log.save_feedback(
+            ride_id,
+            user_id=user_id,
+            route_fit="matched",
+            conditions="as_forecast",
+            fueling="right",
+            mud_actual="very_muddy",
+            rating=4,
+        )
+
+
+def _gonogo_payload() -> dict[str, Any]:
+    return {
+        "status": "Success",
+        "metadata": {"surface_type": "clay", "mud_model_confidence": "low-medium"},
+        "planner_report": {
+            "verdict": "GO",
+            "tactical_color": "GREEN",
+            "confidence_score": "76.0/100",
+            "best_window": "09:00 - 11:00",
+            "environmental_briefing": {"message": "Caution: mud index is 2.00 mm"},
+            "mud_risk_impact": "2.00mm",
+        },
+    }
+
+
+@patch("bikescout.mcp_server.calculate_ride_windows")
+def test_ride_window_planner_applies_local_ground_truth(
+    m_calc: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("BIKESCOUT_USER", raising=False)
+    user = auth.create_user("rider", "password123")
+    _seed_mud_ground_truth(user["id"], latitude=44.17, longitude=8.34)
+    m_calc.return_value = _gonogo_payload()
+
+    response = ride_window_planner(lat=44.17, lon=8.34, surface_type="clay")
+
+    assert response.status == "Success"
+    assert response.planner_report is not None
+    assert response.planner_report.mud_risk_impact == "4.00mm"
+    assert response.metadata["ground_truth_bias"] == "wetter_than_forecast"
+    assert response.metadata["mud_risk_impact_baseline"] == "2.00mm"
+
+
+@patch("bikescout.mcp_server.get_complete_trail_scout")
+@patch("bikescout.mcp_server.ORS_API_KEY", "mocked_valid_api_key")
+def test_trail_scout_applies_local_ground_truth(
+    m_scout: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("BIKESCOUT_USER", raising=False)
+    user = auth.create_user("rider", "password123")
+    _seed_mud_ground_truth(user["id"], latitude=44.17, longitude=8.34)
+    m_scout.return_value = {
+        "status": "Success",
+        "info": {
+            "route_type": "circular",
+            "distance_km": 30.0,
+            "ascent_m": 500,
+            "difficulty": "Moderate",
+        },
+        "conditions": {
+            "max_temp_detected": "20.0°C",
+            "mud_risk": {
+                "status": "Success",
+                "metadata": {
+                    "model_confidence": "low-medium",
+                    "model_confidence_reason": "base",
+                },
+                "environmental_context": {"soil_drainage_class": "clay"},
+                "tactical_analysis": {
+                    "surface_type": "clay",
+                    "mud_risk_numeric": 2.0,
+                    "mud_risk_score": "Low",
+                    "traction_risk": {"level": "Low", "advice": "hardpack"},
+                    "trail_damage_risk": {"level": "Low", "advice": "solid"},
+                    "dry_time_eta": "2h",
+                },
+            },
+        },
+    }
+
+    response = trail_scout(
+        latitude=44.17,
+        longitude=8.34,
+        rider=cast(Any, None),
+        bike=cast(Any, None),
+        mission=cast(Any, None),
+    )
+
+    assert response.status == "Success"
+    assert response.conditions is not None
+    assert response.conditions.mud_risk is not None
+    tactical = response.conditions.mud_risk.tactical_analysis
+    assert tactical is not None
+    assert tactical.mud_risk_score == "Medium"
+    assert response.conditions.mud_risk.metadata["ground_truth_bias"] == "wetter_than_forecast"
+    assert any(w["code"] == "mud_ground_truth_wet_bias" for w in response.warnings)

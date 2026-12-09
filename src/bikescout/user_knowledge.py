@@ -30,12 +30,15 @@ same distance can feel very different on a flat route and on a mountain loop.
 from __future__ import annotations
 
 import json
+import math
+import os
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
 from bikescout.auth import get_user
-from bikescout.local_db import connect
+from bikescout.local_db import connect, database_path
 from bikescout.ride_log import (
     BATTERY_FIT_FACTORS,
     CONDITION_OPTIONS,
@@ -54,6 +57,9 @@ MAX_FEEDBACK_ROWS = 40
 SWEAT_RATE_STEP_ML = 50.0
 CLIMB_RATIO_THRESHOLD_M_PER_KM = 20.0
 MUD_GROUND_TRUTH_THRESHOLD = 0.2
+TERRAIN_MATCH_RADIUS_KM = 10.0
+KNOWLEDGE_USER_ENV = "BIKESCOUT_USER"
+EARTH_RADIUS_KM = 6371.0088
 MUD_LABEL_INDEX = {
     "low": 0.2,
     "medium": 0.45,
@@ -100,6 +106,58 @@ MUD_GROUND_TRUTH_LABELS = {
 }
 
 
+_ACTIVE_USER: ContextVar[int | None] = ContextVar("bikescout_active_user", default=None)
+_ACTIVE_ZONE: ContextVar[str | None] = ContextVar("bikescout_active_zone", default=None)
+
+
+def set_active_knowledge_user(user_id: int | None, *, zone: Any = None) -> None:
+    """Bind the local account (and optional area) used by tool-level calibration."""
+    _ACTIVE_USER.set(int(user_id) if user_id is not None else None)
+    set_active_knowledge_zone(zone)
+
+
+def set_active_knowledge_zone(zone: Any) -> None:
+    """Set the current area hint; ``None`` clears it."""
+    text_value = str(zone or "").strip()
+    _ACTIVE_ZONE.set(text_value or None)
+
+
+def active_knowledge_zone() -> str | None:
+    """Return the area hint set by the Streamlit app for the current run."""
+    return _ACTIVE_ZONE.get()
+
+
+def resolve_knowledge_user() -> int | None:
+    """Resolve which local account the MCP tools should calibrate from.
+
+    The Streamlit app binds its signed-in account explicitly. A standalone MCP
+    server falls back to the ``BIKESCOUT_USER`` environment variable, then to
+    the only account in the local database. Multiple unbound accounts are
+    ambiguous, so no calibration is applied.
+    """
+    active = _ACTIVE_USER.get()
+    if active is not None:
+        return active
+
+    if not database_path().exists():
+        return None
+
+    username = os.getenv(KNOWLEDGE_USER_ENV, "").strip().casefold()
+    connection = connect()
+    try:
+        if username:
+            row = connection.execute(
+                "SELECT id FROM users WHERE username = ?", (username,)
+            ).fetchone()
+            return int(row["id"]) if row is not None else None
+        rows = connection.execute("SELECT id FROM users ORDER BY id LIMIT 2").fetchall()
+    finally:
+        connection.close()
+    if len(rows) != 1:
+        return None
+    return int(rows[0]["id"])
+
+
 @dataclass(frozen=True)
 class KnowledgeEntry:
     """One learned planner default with its explanation."""
@@ -128,6 +186,7 @@ class RiderKnowledge:
     bike_entries: Mapping[str, Mapping[str, KnowledgeEntry]] = field(default_factory=dict)
     zone_entries: Mapping[str, Mapping[str, KnowledgeEntry]] = field(default_factory=dict)
     terrain_entries: Mapping[str, Mapping[str, KnowledgeEntry]] = field(default_factory=dict)
+    terrain_centroids: Mapping[str, tuple[float, float]] = field(default_factory=dict)
     disabled_keys: frozenset[str] = field(default_factory=frozenset)
 
     def value(self, key: str) -> Any:
@@ -393,6 +452,56 @@ def terrain_key(row: Mapping[str, Any]) -> str | None:
     if area is None or soil is None:
         return None
     return f"{area}|{soil}"
+
+
+def _finite_float(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _row_coordinates(row: Mapping[str, Any]) -> tuple[float, float] | None:
+    """Return the stored request coordinates for a ride, when available."""
+    for source in ("effective_args", "raw_args"):
+        args = row.get(source)
+        if not isinstance(args, Mapping):
+            continue
+        latitude = _finite_float(args.get("latitude"))
+        longitude = _finite_float(args.get("longitude"))
+        if latitude is None or longitude is None:
+            continue
+        if -90.0 <= latitude <= 90.0 and -180.0 <= longitude <= 180.0:
+            return latitude, longitude
+    return None
+
+
+def _group_centroid(rows: list[dict[str, Any]]) -> tuple[float, float] | None:
+    coordinates = [coordinate for row in rows if (coordinate := _row_coordinates(row)) is not None]
+    if not coordinates:
+        return None
+    count = len(coordinates)
+    return (
+        sum(latitude for latitude, _ in coordinates) / count,
+        sum(longitude for _, longitude in coordinates) / count,
+    )
+
+
+def _haversine_km(lat_a: float, lon_a: float, lat_b: float, lon_b: float) -> float:
+    lat_a_r, lon_a_r, lat_b_r, lon_b_r = (
+        math.radians(lat_a),
+        math.radians(lon_a),
+        math.radians(lat_b),
+        math.radians(lon_b),
+    )
+    delta_lat = lat_b_r - lat_a_r
+    delta_lon = lon_b_r - lon_a_r
+    haversine = (
+        math.sin(delta_lat / 2) ** 2
+        + math.cos(lat_a_r) * math.cos(lat_b_r) * math.sin(delta_lon / 2) ** 2
+    )
+    return 2 * math.asin(math.sqrt(min(1.0, haversine))) * EARTH_RADIUS_KM
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -886,14 +995,19 @@ def compute_user_knowledge(user_id: int) -> RiderKnowledge:
         if scoped:
             zone_entries[zone] = scoped
     terrain_entries: dict[str, dict[str, KnowledgeEntry]] = {}
+    terrain_centroids: dict[str, tuple[float, float]] = {}
     for terrain, group in _group_rows(
         rows,
         terrain_key,
         min_rows=MIN_CONTEXT_SAMPLES,
     ).items():
         entry = _mud_ground_truth_entry(group, min_samples=MIN_CONTEXT_SAMPLES)
-        if entry is not None:
-            terrain_entries[terrain] = {"mud_ground_truth": entry}
+        if entry is None:
+            continue
+        terrain_entries[terrain] = {"mud_ground_truth": entry}
+        centroid = _group_centroid(group)
+        if centroid is not None:
+            terrain_centroids[terrain] = centroid
 
     return RiderKnowledge(
         enabled=enabled,
@@ -902,6 +1016,7 @@ def compute_user_knowledge(user_id: int) -> RiderKnowledge:
         bike_entries=bike_entries,
         zone_entries=zone_entries,
         terrain_entries=terrain_entries,
+        terrain_centroids=terrain_centroids,
         disabled_keys=disabled_keys,
     )
 
@@ -971,50 +1086,159 @@ def _lift_mud_warning(result: dict[str, Any], mud: Mapping[str, Any]) -> None:
             return
 
 
-def apply_mud_ground_truth(result: dict[str, Any], knowledge: RiderKnowledge, zone: Any) -> bool:
-    """Make a mud result conservative when local ground truth says this area is wetter.
+def _result_mud_analysis(result: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the successful mud analysis inside a mission result, if any."""
+    conditions = result.get("conditions")
+    if not isinstance(conditions, dict):
+        return None
+    mud = conditions.get("mud_risk")
+    if not isinstance(mud, dict) or mud.get("status") != "Success":
+        return None
+    if not isinstance(mud.get("tactical_analysis"), dict):
+        return None
+    return mud
 
-    The TAEL adjustment is delegated to ``tools.mud.apply_ground_truth_bias``: the
-    effective severity thresholds move down one category for this area/soil, and
-    confidence is capped at ``low``. Coefficients and configured thresholds are
-    unchanged, and explicit user requests still win.
+
+def _result_mud_soil(result: dict[str, Any]) -> str | None:
+    """Extract the analyzed soil type from a mission result."""
+    mud = _result_mud_analysis(result)
+    if mud is None:
+        return None
+    tactical = mud.get("tactical_analysis")
+    if not isinstance(tactical, dict):
+        return None
+    soil = str(tactical.get("surface_type") or "").strip().casefold()
+    if soil:
+        return soil
+    context = mud.get("environmental_context")
+    if isinstance(context, dict):
+        drainage = str(context.get("soil_drainage_class") or "").strip().casefold()
+        if drainage:
+            return drainage
+    return None
+
+
+def _terrain_entry_for_point(
+    knowledge: RiderKnowledge,
+    *,
+    latitude: float,
+    longitude: float,
+    soil: str,
+    max_distance_km: float = TERRAIN_MATCH_RADIUS_KM,
+) -> KnowledgeEntry | None:
+    """Return the nearest learned terrain entry for a point and soil type."""
+    best_entry: KnowledgeEntry | None = None
+    best_distance: float | None = None
+    suffix = f"|{soil}"
+    for key, centroid in knowledge.terrain_centroids.items():
+        if not key.endswith(suffix):
+            continue
+        entry = knowledge.terrain_entries.get(key, {}).get("mud_ground_truth")
+        if entry is None:
+            continue
+        distance = _haversine_km(latitude, longitude, centroid[0], centroid[1])
+        if distance > max_distance_km:
+            continue
+        if best_distance is None or distance < best_distance:
+            best_entry = entry
+            best_distance = distance
+    return best_entry
+
+
+def _apply_wet_ground_truth(result: dict[str, Any], entry: KnowledgeEntry) -> bool:
+    """Apply one learned wet-bias entry to every analysis present in the result."""
+    if entry.value != "wet":
+        return False
+    changed = False
+    mud = _result_mud_analysis(result)
+    if mud is not None:
+        if apply_ground_truth_bias(mud, wetter=True, rationale=entry.rationale):
+            _sync_mud_intelligence(result, mud)
+            _lift_mud_warning(result, mud)
+            changed = True
+    gonogo = result.get("ride_window_planner")
+    if isinstance(gonogo, dict):
+        changed = (
+            apply_gonogo_ground_truth(gonogo, wetter=True, rationale=entry.rationale) or changed
+        )
+    if "planner_report" in result:
+        changed = (
+            apply_gonogo_ground_truth(result, wetter=True, rationale=entry.rationale) or changed
+        )
+    return changed
+
+
+def apply_terrain_ground_truth(
+    result: dict[str, Any],
+    knowledge: RiderKnowledge,
+    *,
+    zone: Any = None,
+    latitude: float | None = None,
+    longitude: float | None = None,
+    soil: str | None = None,
+    max_distance_km: float = TERRAIN_MATCH_RADIUS_KM,
+) -> bool:
+    """Make a result conservative when local ground truth says the terrain is wetter.
+
+    The terrain entry is resolved by the current area hint when the app provides
+    one, otherwise by the nearest learned area/soil centroid within
+    ``max_distance_km``. Both the TAEL analysis and any Go/No-Go report in the
+    result receive the one-category adjustment, and explicit requests still win.
     """
     if not knowledge.enabled or not knowledge.key_enabled("mud_ground_truth"):
         return False
-    area = zone_key(zone)
-    if area is None:
-        return False
-    conditions = result.get("conditions")
-    if not isinstance(conditions, dict):
-        return False
-    mud = conditions.get("mud_risk")
-    if not isinstance(mud, dict) or mud.get("status") != "Success":
-        return False
-    tactical = mud.get("tactical_analysis")
-    if not isinstance(tactical, dict):
-        return False
-    soil = str(tactical.get("surface_type") or "").strip().casefold()
-    if not soil:
-        env = mud.get("environmental_context")
-        soil = (
-            str(env.get("soil_drainage_class") or "").strip().casefold()
-            if isinstance(env, dict)
-            else ""
-        )
-    if not soil:
-        return False
-    entry = knowledge.terrain_entries.get(f"{area}|{soil}", {}).get("mud_ground_truth")
-    if entry is None or entry.value != "wet":
-        return False
 
-    changed = apply_ground_truth_bias(mud, wetter=True, rationale=entry.rationale)
-    if changed:
-        _sync_mud_intelligence(result, mud)
-        _lift_mud_warning(result, mud)
-    gonogo = result.get("ride_window_planner")
-    if isinstance(gonogo, dict):
-        changed = apply_gonogo_ground_truth(gonogo, wetter=True) or changed
-    return changed
+    resolved_zone = zone_key(zone if zone is not None else active_knowledge_zone())
+    resolved_soil = (str(soil).strip().casefold() if soil else _result_mud_soil(result)) or None
+    entry: KnowledgeEntry | None = None
+    if resolved_zone and resolved_soil:
+        entry = knowledge.terrain_entries.get(f"{resolved_zone}|{resolved_soil}", {}).get(
+            "mud_ground_truth"
+        )
+    if entry is None and resolved_soil and latitude is not None and longitude is not None:
+        entry = _terrain_entry_for_point(
+            knowledge,
+            latitude=float(latitude),
+            longitude=float(longitude),
+            soil=resolved_soil,
+            max_distance_km=max_distance_km,
+        )
+    if entry is None:
+        return False
+    return _apply_wet_ground_truth(result, entry)
+
+
+def apply_mud_ground_truth(result: dict[str, Any], knowledge: RiderKnowledge, zone: Any) -> bool:
+    """Make a mission result conservative when this area/soil is wetter than forecast.
+
+    Kept as the area-based entry point used by the Streamlit app. The TAEL
+    adjustment is delegated to ``tools.mud.apply_ground_truth_bias``: effective
+    severity thresholds move down one category, mud/traction/damage risk move up
+    one bounded step, confidence is capped at ``low``, and any Go/No-Go report in
+    the result is re-scored. Coefficients and configured thresholds are
+    unchanged, and explicit user requests still win.
+    """
+    return apply_terrain_ground_truth(result, knowledge, zone=zone)
+
+
+__all__ = [
+    "CLIMB_RATIO_THRESHOLD_M_PER_KM",
+    "KNOWLEDGE_DEFAULT_KEYS",
+    "KNOWLEDGE_KEYS",
+    "KnowledgeEntry",
+    "RiderKnowledge",
+    "TERRAIN_MATCH_RADIUS_KM",
+    "apply_knowledge_defaults",
+    "apply_mud_ground_truth",
+    "apply_terrain_ground_truth",
+    "compute_user_knowledge",
+    "format_knowledge_value",
+    "resolve_knowledge_user",
+    "set_active_knowledge_user",
+    "set_active_knowledge_zone",
+    "terrain_key",
+    "zone_key",
+]
 
 
 __all__ = [

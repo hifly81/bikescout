@@ -117,6 +117,8 @@ from bikescout.tools.bike_setup import (
 from bikescout.user_knowledge import (
     apply_mud_ground_truth,
     compute_user_knowledge,
+    set_active_knowledge_user,
+    set_active_knowledge_zone,
     zone_key,
 )
 
@@ -222,7 +224,9 @@ def _require_auth() -> dict[str, Any]:
     """Stop the app at the sign-in screen until a local account is active."""
     user = _current_user()
     if user is not None:
+        set_active_knowledge_user(int(user["id"]))
         return user
+    set_active_knowledge_user(None)
     _render_auth_screen()
     st.stop()
     raise RuntimeError("Authentication is required")
@@ -640,6 +644,7 @@ def execute_plan_request(plan_request: dict) -> tuple[str, bool]:
 
         log_payload("ENGINE_REQUEST", valid_args)
 
+        set_active_knowledge_zone(getattr(geo, "display_name", start_location))
         result = trail_scout_simple(**valid_args)
         res_data = cast(
             dict[str, Any],
@@ -1039,6 +1044,7 @@ def process_local_mcp_request(
             log_payload("ENGINE_REQUEST", debug_args)
             log_payload("LLM_ARGS", args)
 
+            set_active_knowledge_zone(display_name)
             with trace.tool_call(name="trail_scout_simple", args=valid_args) as tool_record:
                 result = trail_scout_simple(**valid_args)
                 res_data = cast(

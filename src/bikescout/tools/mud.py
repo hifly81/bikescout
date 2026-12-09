@@ -670,11 +670,18 @@ def apply_ground_truth_bias(
     """
     if not wetter:
         return False
+    existing_metadata = analysis.get("metadata")
+    if (
+        isinstance(existing_metadata, dict)
+        and existing_metadata.get("ground_truth_bias") == "wetter_than_forecast"
+    ):
+        return False
     tactical = analysis.get("tactical_analysis")
     if not isinstance(tactical, dict):
         return False
 
     changed = False
+    baselines: dict[str, Any] = {}
     baseline_label = tactical.get("mud_risk_score")
     adjusted_label = _escalate_label(baseline_label, MUD_RISK_LABELS)
     if adjusted_label is None:
@@ -682,6 +689,7 @@ def apply_ground_truth_bias(
     if adjusted_label != baseline_label:
         tactical["mud_risk_score_baseline"] = baseline_label
         tactical["mud_risk_score"] = adjusted_label
+        baselines["mud_risk_score_baseline"] = baseline_label
         changed = True
 
     damage = tactical.get("trail_damage_risk")
@@ -692,6 +700,7 @@ def apply_ground_truth_bias(
             damage["level_baseline"] = baseline_damage
             damage["level"] = adjusted_damage
             damage["advice"] = _TRAIL_DAMAGE_ADVICE[adjusted_damage]
+            baselines["trail_damage_risk_baseline"] = baseline_damage
             changed = True
 
     traction = tactical.get("traction_risk")
@@ -702,6 +711,7 @@ def apply_ground_truth_bias(
             traction["level_baseline"] = baseline_traction
             traction["level"] = adjusted_traction
             traction["advice"] = _TRACTION_ADVICE[adjusted_traction]
+            baselines["traction_risk_baseline"] = baseline_traction
             changed = True
 
     metadata = analysis.setdefault("metadata", {})
@@ -716,6 +726,7 @@ def apply_ground_truth_bias(
         metadata["model_confidence_reason"] = f"{reason} {suffix}".strip() if reason else suffix
         metadata["ground_truth_bias"] = "wetter_than_forecast"
         metadata["ground_truth_threshold_shift"] = "one_category_lower"
+        metadata.update(baselines)
         if rationale:
             metadata["ground_truth_rationale"] = rationale
         changed = changed or previous_confidence != "low"

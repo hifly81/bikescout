@@ -375,3 +375,25 @@ def test_apply_ground_truth_bias_ignores_dry_bias_and_unavailable_mud() -> None:
     assert dry_result["planner_report"]["mud_risk_impact"] == "10.00mm"
     assert apply_ground_truth_bias(unavailable, wetter=True) is False
     assert unavailable["planner_report"]["mud_risk_impact"] == "Unavailable"
+
+
+def test_apply_ground_truth_bias_is_idempotent_and_records_baselines() -> None:
+    result = _gonogo_result("76.0/100", "GO", "GREEN", "2.00mm")
+
+    assert apply_ground_truth_bias(result, wetter=True, rationale="2 of 2 rides wetter") is True
+    assert apply_ground_truth_bias(result, wetter=True) is False
+
+    report = result["planner_report"]
+    assert report["mud_risk_impact"] == "4.00mm"
+    assert result["metadata"]["mud_risk_impact_baseline"] == "2.00mm"
+    assert result["metadata"]["confidence_score_baseline"] == "76.0/100"
+    assert result["metadata"]["verdict_baseline"] == "GO"
+    assert result["metadata"]["ground_truth_rationale"] == "2 of 2 rides wetter"
+
+
+def test_apply_ground_truth_bias_skips_asphalt_surface() -> None:
+    result = _gonogo_result("76.0/100", "GO", "GREEN", "2.00mm")
+    result["metadata"]["surface_type"] = "asphalt"
+
+    assert apply_ground_truth_bias(result, wetter=True) is False
+    assert result["planner_report"]["mud_risk_impact"] == "2.00mm"

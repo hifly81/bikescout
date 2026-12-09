@@ -389,6 +389,14 @@
                     </p>
                     <div class="bg-slate-800/30 rounded-lg p-4 border border-slate-700/50 mt-4">
                         <p class="text-sm text-slate-300 leading-relaxed">
+                            <strong class="text-emerald-400">Local ground truth:</strong> when the MCP server can bind a local BikeScout account
+                            (signed-in app, <code>BIKESCOUT_USER</code> or a single local account), post-ride mud feedback for the same area and soil
+                            makes TAEL and any Go/No-Go result more conservative. No tool argument changes, no model retraining and no change to
+                            global coefficients; explicit arguments still win.
+                        </p>
+                    </div>
+                    <div class="bg-slate-800/30 rounded-lg p-4 border border-slate-700/50 mt-4">
+                        <p class="text-sm text-slate-300 leading-relaxed">
                             <strong class="text-emerald-400">Tire setup defaults:</strong> when physical setup fields are omitted, defaults are derived from
                             <code>bike_type</code> — Road 25mm/19mm/<code>xc</code>, Gravel 40mm/21mm/<code>xc</code>, MTB 58mm/25mm/<code>trail</code>,
                             E-MTB 60mm/27mm/<code>trail</code>, and Enduro 60mm/28mm/<code>enduro</code> (tire width / rim internal width / casing).
@@ -788,6 +796,13 @@
                         the <strong>TAEL™ soil drainage efficiency</strong>. It calculates the "drying lag" based on the specific surface type to ensure the mission
                         doesn't coincide with peak mud risk or dangerous environmental shifts.
                     </p>
+                    <div class="bg-slate-800/30 rounded-lg p-4 border border-slate-700/50 mt-4">
+                        <p class="text-sm text-slate-300 leading-relaxed">
+                            <strong class="text-emerald-400">Local ground truth:</strong> when local post-ride feedback says the matching area and soil were
+                            wetter than forecast, the reported mud index is raised to the next severity floor, the score is re-penalised and the verdict is
+                            recomputed from the published cut-offs. Asphalt surfaces are never adjusted. Baseline values stay in <code>metadata</code>.
+                        </p>
+                    </div>
                 </div>
 
                 <!-- Parameters Table -->
@@ -847,7 +862,7 @@
                     </div>
                     <ul class="space-y-2 text-sm text-slate-300">
                         <li class="flex gap-2"><span class="text-blue-400">●</span> <strong>status/message/next_step:</strong> Operation status; on Error, message and actionable next step are provided.</li>
-                        <li class="flex gap-2"><span class="text-blue-400">●</span> <strong>metadata:</strong> Analyzed date, surface, solar window, requested duration, mud availability/confidence.</li>
+                        <li class="flex gap-2"><span class="text-blue-400">●</span> <strong>metadata:</strong> Analyzed date, surface, solar window, requested duration, mud availability/confidence. A local ground-truth adjustment adds <code>ground_truth_bias</code>, <code>ground_truth_threshold_shift</code>, the original mud index/score/verdict and the rationale.</li>
                         <li class="flex gap-2"><span class="text-blue-400">●</span> <strong>planner_report.verdict:</strong> The final <strong>GO/CAUTION/NO-GO</strong> verdict with <strong>planner_report.tactical_color</strong> (Green/Yellow/Red).</li>
                         <li class="flex gap-2"><span class="text-blue-400">●</span> <strong>planner_report.environmental_briefing:</strong> Rain/wind/temp summary plus mud score availability; may include caution message when mud is unavailable.</li>
                         <li class="flex gap-2"><span class="text-blue-400">●</span> <strong>planner_report.confidence_score:</strong> Heuristic score of the best daylight window from 0 to 100, starting at 100 and losing points for rain, wind, temperature and mud. It is not a statistical confidence: above 75 is GO, above 40 is CAUTION, otherwise NO-GO. The Streamlit UI shows the same formula and thresholds in a popover.</li>

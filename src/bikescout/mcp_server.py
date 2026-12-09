@@ -49,6 +49,11 @@ from bikescout.tools.nutrition import get_nutrition_plan
 from bikescout.tools.race.analysis import analyze_track
 from bikescout.tools.scouting import get_complete_trail_scout
 from bikescout.tools.weather import get_weather_forecast, ride_window_temperature
+from bikescout.user_knowledge import (
+    apply_terrain_ground_truth,
+    compute_user_knowledge,
+    resolve_knowledge_user,
+)
 
 mcp = FastMCP("BikeScout")
 
@@ -181,6 +186,35 @@ def _tool_error_response(
     return response_model.model_construct(
         payload_version=BIKESCOUT_PROTOCOL_VERSION, status="Error"
     )
+
+
+def _apply_local_ground_truth(
+    data: dict[str, Any],
+    *,
+    latitude: float | None,
+    longitude: float | None,
+    soil: str | None = None,
+) -> None:
+    """Apply the local account's learned mud ground truth to a tool payload.
+
+    The MCP server is local-first: when an account is bound by the Streamlit app,
+    by ``BIKESCOUT_USER`` or by being the only account in the local database,
+    recent post-ride mud feedback makes TAEL and Go/No-Go more conservative for
+    matching areas and soils. The helper never blocks a mission.
+    """
+    try:
+        user_id = resolve_knowledge_user()
+        if user_id is None:
+            return
+        apply_terrain_ground_truth(
+            data,
+            compute_user_knowledge(user_id),
+            latitude=latitude,
+            longitude=longitude,
+            soil=soil,
+        )
+    except Exception as exc:  # noqa: BLE001 - calibration must not break a mission
+        print(f"[bikescout] ground-truth calibration skipped: {exc}", file=sys.stderr)
 
 
 @mcp.tool()
@@ -329,6 +363,7 @@ def trail_scout(
         )
         if data.get("status") == "Error":
             return _error_mission_response(reason=_error_reason(data), tool_name="trail_scout")
+        _apply_local_ground_truth(data, latitude=latitude, longitude=longitude)
         return FullMissionBriefingResponse.model_validate(
             {"payload_version": BIKESCOUT_PROTOCOL_VERSION, **data}
         )
@@ -631,6 +666,7 @@ def ride_window_planner(
             return _tool_error_response(
                 StrategicPlannerResponse, tool_name="ride_window_planner", data=data
             )
+        _apply_local_ground_truth(data, latitude=lat, longitude=lon, soil=surface_type)
         return StrategicPlannerResponse.model_validate(
             {"payload_version": BIKESCOUT_PROTOCOL_VERSION, **data}
         )

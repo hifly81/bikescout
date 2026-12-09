@@ -19,8 +19,9 @@
 Accounts live in the same SQLite database as the Ride Log. Passwords are stored
 as salted PBKDF2-HMAC-SHA256 hashes using the standard library, so no new
 dependency is required. The MCP server stays stateless and unauthenticated:
-accounts only protect the local UI, the Ride Log and the rider knowledge
-derived from it.
+accounts protect the local UI, the Ride Log and the rider knowledge derived
+from it. MCP tools may read the bound or single local account to apply that
+same calibration, but they never accept credentials or expose account data.
 """
 
 from __future__ import annotations

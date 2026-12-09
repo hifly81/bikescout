@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from bikescout import auth, ride_log, user_knowledge
 
 
@@ -272,7 +274,17 @@ def test_battery_knowledge_only_appears_in_e_bike_prompts() -> None:
     assert "+20% vs plan" in ebike_block
 
 
-def _mud_ride(user_id: int, *, soil: str = "clay", score: str = "Low") -> int:
+def _mud_ride(
+    user_id: int,
+    *,
+    soil: str = "clay",
+    score: str = "Low",
+    latitude: float | None = None,
+    longitude: float | None = None,
+) -> int:
+    raw_args: dict[str, Any] = {}
+    if latitude is not None and longitude is not None:
+        raw_args = {"latitude": latitude, "longitude": longitude}
     return ride_log.save_ride(
         user_id=user_id,
         prompt="Mud ride",
@@ -291,6 +303,7 @@ def _mud_ride(user_id: int, *, soil: str = "clay", score: str = "Low") -> int:
         },
         bike_type="mtb",
         location_name="Finale Ligure, Italy",
+        raw_args=raw_args,
     )
 
 
@@ -624,3 +637,122 @@ def test_prompt_block_states_that_explicit_requests_win() -> None:
     assert block is not None
     assert "explicit request" in block.lower()
     assert "15%" in block
+
+
+def _mud_mission_payload() -> dict[str, Any]:
+    return {
+        "conditions": {
+            "mud_risk": {
+                "status": "Success",
+                "metadata": {"model_confidence": "low-medium", "model_confidence_reason": "base"},
+                "environmental_context": {"soil_drainage_class": "clay"},
+                "tactical_analysis": {
+                    "mud_risk_numeric": 2.0,
+                    "mud_risk_score": "Low",
+                    "surface_type": "clay",
+                    "traction_risk": {"level": "Low", "advice": "hardpack"},
+                    "trail_damage_risk": {"level": "Low", "advice": "solid"},
+                },
+            }
+        },
+        "warnings": [],
+    }
+
+
+def test_mud_ground_truth_records_area_soil_centroid() -> None:
+    user = auth.create_user("rider", "password123")
+    for _ in range(2):
+        ride_id = _mud_ride(user["id"], soil="clay", score="Low", latitude=44.17, longitude=8.34)
+        _feedback(ride_id, user_id=user["id"], mud_actual="very_muddy")
+
+    knowledge = user_knowledge.compute_user_knowledge(user["id"])
+
+    centroid = knowledge.terrain_centroids["finale ligure|clay"]
+    assert centroid == pytest.approx((44.17, 8.34))
+
+
+def test_apply_terrain_ground_truth_matches_nearby_point() -> None:
+    user = auth.create_user("rider", "password123")
+    for _ in range(2):
+        ride_id = _mud_ride(user["id"], soil="clay", score="Low", latitude=44.17, longitude=8.34)
+        _feedback(ride_id, user_id=user["id"], mud_actual="very_muddy")
+    knowledge = user_knowledge.compute_user_knowledge(user["id"])
+    result = _mud_mission_payload()
+
+    changed = user_knowledge.apply_terrain_ground_truth(
+        result, knowledge, latitude=44.18, longitude=8.35
+    )
+
+    assert changed is True
+    tactical = result["conditions"]["mud_risk"]["tactical_analysis"]
+    assert tactical["mud_risk_score"] == "Medium"
+    assert any(w["code"] == "mud_ground_truth_wet_bias" for w in result["warnings"])
+
+
+def test_apply_terrain_ground_truth_ignores_far_point_and_other_soil() -> None:
+    user = auth.create_user("rider", "password123")
+    for _ in range(2):
+        ride_id = _mud_ride(user["id"], soil="clay", score="Low", latitude=44.17, longitude=8.34)
+        _feedback(ride_id, user_id=user["id"], mud_actual="very_muddy")
+    knowledge = user_knowledge.compute_user_knowledge(user["id"])
+
+    far_result = _mud_mission_payload()
+    assert (
+        user_knowledge.apply_terrain_ground_truth(
+            far_result, knowledge, latitude=45.50, longitude=9.50
+        )
+        is False
+    )
+    assert far_result["conditions"]["mud_risk"]["tactical_analysis"]["mud_risk_score"] == "Low"
+
+    other_soil = _mud_mission_payload()
+    assert (
+        user_knowledge.apply_terrain_ground_truth(
+            other_soil, knowledge, latitude=44.17, longitude=8.34, soil="sand"
+        )
+        is False
+    )
+
+
+def test_apply_terrain_ground_truth_zone_hint_wins_over_distance() -> None:
+    user = auth.create_user("rider", "password123")
+    for _ in range(2):
+        ride_id = _mud_ride(user["id"], soil="clay", score="Low", latitude=44.17, longitude=8.34)
+        _feedback(ride_id, user_id=user["id"], mud_actual="very_muddy")
+    knowledge = user_knowledge.compute_user_knowledge(user["id"])
+    result = _mud_mission_payload()
+
+    changed = user_knowledge.apply_terrain_ground_truth(
+        result,
+        knowledge,
+        zone="Finale Ligure, Italy",
+        latitude=45.50,
+        longitude=9.50,
+    )
+
+    assert changed is True
+
+
+def test_resolve_knowledge_user_prefers_active_context_then_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = auth.create_user("first", "password123")
+    second = auth.create_user("second", "password123")
+    monkeypatch.delenv("BIKESCOUT_USER", raising=False)
+
+    assert user_knowledge.resolve_knowledge_user() is None
+
+    monkeypatch.setenv("BIKESCOUT_USER", "second")
+    assert user_knowledge.resolve_knowledge_user() == second["id"]
+
+    user_knowledge.set_active_knowledge_user(first["id"])
+    assert user_knowledge.resolve_knowledge_user() == first["id"]
+
+
+def test_resolve_knowledge_user_returns_single_account(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    user = auth.create_user("solo", "password123")
+    monkeypatch.delenv("BIKESCOUT_USER", raising=False)
+
+    assert user_knowledge.resolve_knowledge_user() == user["id"]

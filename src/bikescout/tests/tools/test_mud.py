@@ -532,3 +532,17 @@ def test_apply_ground_truth_bias_ignores_unknown_label() -> None:
 
     assert changed is False
     assert result["warnings"] == []
+
+
+def test_apply_ground_truth_bias_is_idempotent() -> None:
+    result = _mud_result_with_tactical("Low", "Low", "Low")
+
+    assert apply_ground_truth_bias(result, wetter=True) is True
+    assert apply_ground_truth_bias(result, wetter=True) is False
+
+    tactical = result["tactical_analysis"]
+    assert tactical["mud_risk_score"] == "Medium"
+    assert result["metadata"]["mud_risk_score_baseline"] == "Low"
+    assert result["metadata"]["traction_risk_baseline"] == "Low"
+    assert result["metadata"]["trail_damage_risk_baseline"] == "Low"
+    assert len(result["warnings"]) == 1

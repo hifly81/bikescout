@@ -621,6 +621,127 @@ def _get_seasonal_saturation_bias(reference_date: datetime, lat: float) -> float
     return float(seasonal_map.get(month, 0.0))
 
 
+MUD_RISK_LABELS = ("Low", "Medium", "High", "Extreme")
+TRACTION_RISK_LABELS = ("Low", "Medium", "High")
+TRAIL_DAMAGE_LABELS = ("Low", "Medium", "Extreme")
+
+_TRACTION_ADVICE = {
+    "Medium": "Greasy top layer. Watch off-cambers.",
+    "High": "Zero traction. Tires will pack instantly.",
+}
+_TRAIL_DAMAGE_ADVICE = {
+    "Medium": "Sub-surface is soft. Rutting possible.",
+    "Extreme": "DO NOT RIDE. Structural damage likely.",
+}
+
+
+def _escalate_label(label: Any, order: tuple[str, ...]) -> str | None:
+    """Return the next label in a bounded severity order."""
+    if not isinstance(label, str):
+        return None
+    normalized = label.strip().title()
+    if normalized not in order:
+        return None
+    index = min(order.index(normalized) + 1, len(order) - 1)
+    return order[index]
+
+
+def apply_ground_truth_bias(
+    analysis: dict[str, Any],
+    *,
+    wetter: bool,
+    rationale: str | None = None,
+) -> bool:
+    """Make a TAEL result more conservative when local ground truth is wetter.
+
+    The adjustment is equivalent to lowering the effective TAEL thresholds by
+    one category for the area and soil that produced the feedback: the mud
+    label, traction risk and trail-damage risk move up one bounded step, and
+    model confidence is capped at ``low``. The raw moisture index and the
+    configured threshold values are not changed, so provenance stays visible.
+
+    Args:
+        analysis: A successful mud analysis payload.
+        wetter: Whether learned ground truth says this area/soil is wetter than forecast.
+        rationale: Human-readable explanation stored in metadata.
+
+    Returns:
+        True when the analysis was adjusted.
+    """
+    if not wetter:
+        return False
+    tactical = analysis.get("tactical_analysis")
+    if not isinstance(tactical, dict):
+        return False
+
+    changed = False
+    baseline_label = tactical.get("mud_risk_score")
+    adjusted_label = _escalate_label(baseline_label, MUD_RISK_LABELS)
+    if adjusted_label is None:
+        return False
+    if adjusted_label != baseline_label:
+        tactical["mud_risk_score_baseline"] = baseline_label
+        tactical["mud_risk_score"] = adjusted_label
+        changed = True
+
+    damage = tactical.get("trail_damage_risk")
+    if isinstance(damage, dict):
+        baseline_damage = damage.get("level")
+        adjusted_damage = _escalate_label(baseline_damage, TRAIL_DAMAGE_LABELS)
+        if adjusted_damage is not None and adjusted_damage != baseline_damage:
+            damage["level_baseline"] = baseline_damage
+            damage["level"] = adjusted_damage
+            damage["advice"] = _TRAIL_DAMAGE_ADVICE[adjusted_damage]
+            changed = True
+
+    traction = tactical.get("traction_risk")
+    if isinstance(traction, dict):
+        baseline_traction = traction.get("level")
+        adjusted_traction = _escalate_label(baseline_traction, TRACTION_RISK_LABELS)
+        if adjusted_traction is not None and adjusted_traction != baseline_traction:
+            traction["level_baseline"] = baseline_traction
+            traction["level"] = adjusted_traction
+            traction["advice"] = _TRACTION_ADVICE[adjusted_traction]
+            changed = True
+
+    metadata = analysis.setdefault("metadata", {})
+    if isinstance(metadata, dict):
+        previous_confidence = metadata.get("model_confidence")
+        metadata["model_confidence"] = "low"
+        reason = str(metadata.get("model_confidence_reason") or "").strip()
+        suffix = (
+            "Local post-ride ground truth in this area/soil was wetter than forecast; "
+            "mud thresholds were shifted one category lower for this analysis."
+        )
+        metadata["model_confidence_reason"] = f"{reason} {suffix}".strip() if reason else suffix
+        metadata["ground_truth_bias"] = "wetter_than_forecast"
+        metadata["ground_truth_threshold_shift"] = "one_category_lower"
+        if rationale:
+            metadata["ground_truth_rationale"] = rationale
+        changed = changed or previous_confidence != "low"
+
+    warnings = analysis.setdefault("warnings", [])
+    if isinstance(warnings, list):
+        message = (
+            "Recent rides in this area and soil were wetter than the mud forecast. "
+            "BikeScout raised mud severity by one category and lowered confidence; "
+            "plan more conservatively."
+        )
+        if not any(
+            isinstance(w, dict) and w.get("code") == "mud_ground_truth_wet_bias" for w in warnings
+        ):
+            warnings.append(
+                {
+                    "code": "mud_ground_truth_wet_bias",
+                    "severity": "warning",
+                    "source": "rider_knowledge",
+                    "message": message,
+                }
+            )
+            changed = True
+    return changed
+
+
 service = MudAnalysisService()
 
 

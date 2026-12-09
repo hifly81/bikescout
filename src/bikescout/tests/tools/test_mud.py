@@ -27,6 +27,7 @@ from bikescout.tools.mud import (
     MudAnalysisConfig,
     MudAnalysisService,
     _get_seasonal_saturation_bias,
+    apply_ground_truth_bias,
     get_mud_risk_analysis,
     get_solar_altitude,
 )
@@ -461,3 +462,73 @@ def test_module_level_wrapper(monkeypatch):
 
     assert result["status"] == "Success"
     assert len(fake_service.calls) == 1
+
+
+def _mud_result_with_tactical(label: str, traction: str, damage: str) -> dict[str, Any]:
+    return {
+        "status": "Success",
+        "metadata": {
+            "model_confidence": "low-medium",
+            "model_confidence_reason": "heuristic",
+            "thresholds_mm": {"low_max": 4.0, "medium_max": 12.0, "high_max": 20.0},
+        },
+        "tactical_analysis": {
+            "mud_risk_score": label,
+            "traction_risk": {"level": traction, "advice": "baseline"},
+            "trail_damage_risk": {"level": damage, "advice": "baseline"},
+        },
+        "warnings": [],
+    }
+
+
+def test_apply_ground_truth_bias_lowers_effective_thresholds_by_one_category() -> None:
+    result = _mud_result_with_tactical("Low", "Low", "Low")
+
+    changed = apply_ground_truth_bias(result, wetter=True, rationale="2 of 2 rides wetter")
+
+    assert changed is True
+    tactical = result["tactical_analysis"]
+    assert tactical["mud_risk_score"] == "Medium"
+    assert tactical["mud_risk_score_baseline"] == "Low"
+    assert tactical["traction_risk"]["level"] == "Medium"
+    assert tactical["trail_damage_risk"]["level"] == "Medium"
+    assert result["metadata"]["model_confidence"] == "low"
+    assert result["metadata"]["ground_truth_threshold_shift"] == "one_category_lower"
+    assert result["metadata"]["ground_truth_rationale"] == "2 of 2 rides wetter"
+    assert result["metadata"]["thresholds_mm"]["low_max"] == 4.0
+    assert any(w["code"] == "mud_ground_truth_wet_bias" for w in result["warnings"])
+
+
+def test_apply_ground_truth_bias_is_bounded_at_extreme() -> None:
+    result = _mud_result_with_tactical("Extreme", "High", "Extreme")
+
+    changed = apply_ground_truth_bias(result, wetter=True)
+
+    assert changed is True
+    tactical = result["tactical_analysis"]
+    assert tactical["mud_risk_score"] == "Extreme"
+    assert "mud_risk_score_baseline" not in tactical
+    assert tactical["traction_risk"]["level"] == "High"
+    assert tactical["trail_damage_risk"]["level"] == "Extreme"
+    assert result["metadata"]["model_confidence"] == "low"
+    assert len(result["warnings"]) == 1
+
+
+def test_apply_ground_truth_bias_does_nothing_without_wet_bias() -> None:
+    result = _mud_result_with_tactical("Low", "Low", "Low")
+
+    changed = apply_ground_truth_bias(result, wetter=False)
+
+    assert changed is False
+    assert result["tactical_analysis"]["mud_risk_score"] == "Low"
+    assert result["metadata"]["model_confidence"] == "low-medium"
+    assert result["warnings"] == []
+
+
+def test_apply_ground_truth_bias_ignores_unknown_label() -> None:
+    result = _mud_result_with_tactical("Unknown", "Low", "Low")
+
+    changed = apply_ground_truth_bias(result, wetter=True)
+
+    assert changed is False
+    assert result["warnings"] == []

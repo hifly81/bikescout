@@ -323,7 +323,7 @@ def test_mud_ground_truth_not_shown_for_road_prompt() -> None:
     assert block is None or "Mud ground truth" not in block
 
 
-def test_apply_mud_ground_truth_lowers_confidence_and_warns() -> None:
+def test_apply_mud_ground_truth_escalates_severity_and_lowers_confidence() -> None:
     user = auth.create_user("rider", "password123")
     for _ in range(2):
         ride_id = _mud_ride(user["id"], soil="clay", score="Low")
@@ -334,7 +334,23 @@ def test_apply_mud_ground_truth_lowers_confidence_and_warns() -> None:
             "mud_risk": {
                 "status": "Success",
                 "metadata": {"model_confidence": "low-medium", "model_confidence_reason": "base"},
-                "tactical_analysis": {"mud_risk_score": "Low", "surface_type": "clay"},
+                "tactical_analysis": {
+                    "mud_risk_score": "Low",
+                    "surface_type": "clay",
+                    "traction_risk": {"level": "Low", "advice": "hardpack"},
+                    "trail_damage_risk": {"level": "Low", "advice": "solid"},
+                },
+            }
+        },
+        "info": {
+            "surface_analysis": {
+                "tactical_briefing": {
+                    "mud_intelligence": {
+                        "label": "Low",
+                        "traction_risk": "Low",
+                        "trail_damage_risk": "Low",
+                    }
+                }
             }
         },
         "warnings": [],
@@ -344,10 +360,22 @@ def test_apply_mud_ground_truth_lowers_confidence_and_warns() -> None:
 
     assert changed is True
     mud = result["conditions"]["mud_risk"]
+    tactical = mud["tactical_analysis"]
+    assert tactical["mud_risk_score"] == "Medium"
+    assert tactical["mud_risk_score_baseline"] == "Low"
+    assert tactical["traction_risk"]["level"] == "Medium"
+    assert tactical["trail_damage_risk"]["level"] == "Medium"
     assert mud["metadata"]["model_confidence"] == "low"
-    assert "lower bound" in mud["metadata"]["model_confidence_reason"]
+    assert "shifted one category lower" in mud["metadata"]["model_confidence_reason"]
     assert mud["metadata"]["ground_truth_bias"] == "wetter_than_forecast"
+    assert mud["metadata"]["ground_truth_threshold_shift"] == "one_category_lower"
     assert any(w["code"] == "mud_ground_truth_wet_bias" for w in result["warnings"])
+    intelligence = result["info"]["surface_analysis"]["tactical_briefing"]["mud_intelligence"]
+    assert intelligence == {
+        "label": "Medium",
+        "traction_risk": "Medium",
+        "trail_damage_risk": "Medium",
+    }
 
 
 def test_apply_mud_ground_truth_ignores_when_not_wet_bias() -> None:

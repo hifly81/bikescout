@@ -43,6 +43,7 @@ from bikescout.ride_log import (
     EFFORT_OPTIONS,
     MUD_ACTUAL_INDEX,
 )
+from bikescout.tools.mud import apply_ground_truth_bias
 
 MIN_CALIBRATION_SAMPLES = 2
 MIN_FITNESS_SAMPLES = 3
@@ -929,12 +930,53 @@ def apply_knowledge_defaults(
     return merged, applied
 
 
-def apply_mud_ground_truth(result: dict[str, Any], knowledge: RiderKnowledge, zone: Any) -> bool:
-    """Annotate a mud result when local ground truth says this area/soil runs wetter.
+def _sync_mud_intelligence(result: dict[str, Any], mud: Mapping[str, Any]) -> None:
+    """Keep the tactical-briefing projection aligned with an adjusted mud result."""
+    info = result.get("info")
+    if not isinstance(info, dict):
+        return
+    surface = info.get("surface_analysis")
+    if not isinstance(surface, dict):
+        return
+    briefing = surface.get("tactical_briefing")
+    if not isinstance(briefing, dict):
+        return
+    intelligence = briefing.get("mud_intelligence")
+    tactical = mud.get("tactical_analysis")
+    if not isinstance(intelligence, dict) or not isinstance(tactical, dict):
+        return
+    intelligence["label"] = tactical.get("mud_risk_score", intelligence.get("label"))
+    traction = tactical.get("traction_risk")
+    if isinstance(traction, dict):
+        intelligence["traction_risk"] = traction.get("level", intelligence.get("traction_risk"))
+    damage = tactical.get("trail_damage_risk")
+    if isinstance(damage, dict):
+        intelligence["trail_damage_risk"] = damage.get(
+            "level", intelligence.get("trail_damage_risk")
+        )
 
-    This does not alter TAEL coefficients or thresholds. It lowers reported
-    confidence and adds an explicit warning so the user treats the estimate as a
-    lower bound for that area and soil.
+
+def _lift_mud_warning(result: dict[str, Any], mud: Mapping[str, Any]) -> None:
+    """Expose the mud ground-truth warning on the mission-level warnings list."""
+    warnings = result.setdefault("warnings", [])
+    source = mud.get("warnings")
+    if not isinstance(warnings, list) or not isinstance(source, list):
+        return
+    if any(isinstance(w, dict) and w.get("code") == "mud_ground_truth_wet_bias" for w in warnings):
+        return
+    for warning in source:
+        if isinstance(warning, dict) and warning.get("code") == "mud_ground_truth_wet_bias":
+            warnings.append(dict(warning))
+            return
+
+
+def apply_mud_ground_truth(result: dict[str, Any], knowledge: RiderKnowledge, zone: Any) -> bool:
+    """Make a mud result conservative when local ground truth says this area is wetter.
+
+    The TAEL adjustment is delegated to ``tools.mud.apply_ground_truth_bias``: the
+    effective severity thresholds move down one category for this area/soil, and
+    confidence is capped at ``low``. Coefficients and configured thresholds are
+    unchanged, and explicit user requests still win.
     """
     if not knowledge.enabled or not knowledge.key_enabled("mud_ground_truth"):
         return False
@@ -964,36 +1006,11 @@ def apply_mud_ground_truth(result: dict[str, Any], knowledge: RiderKnowledge, zo
     if entry is None or entry.value != "wet":
         return False
 
-    metadata = mud.setdefault("metadata", {})
-    if isinstance(metadata, dict):
-        metadata["model_confidence"] = "low"
-        reason = str(metadata.get("model_confidence_reason") or "").strip()
-        suffix = (
-            "Local post-ride ground truth in this area/soil was wetter than forecast; "
-            "treat this estimate as a lower bound."
-        )
-        metadata["model_confidence_reason"] = f"{reason} {suffix}".strip() if reason else suffix
-        metadata["ground_truth_bias"] = "wetter_than_forecast"
-        metadata["ground_truth_rationale"] = entry.rationale
-
-    warnings = result.setdefault("warnings", [])
-    if isinstance(warnings, list):
-        message = (
-            "Recent rides in this area and soil were wetter than the mud forecast. "
-            "Use the mud score as a lower bound and plan more conservatively."
-        )
-        if not any(
-            isinstance(w, dict) and w.get("code") == "mud_ground_truth_wet_bias" for w in warnings
-        ):
-            warnings.append(
-                {
-                    "code": "mud_ground_truth_wet_bias",
-                    "severity": "warning",
-                    "source": "rider_knowledge",
-                    "message": message,
-                }
-            )
-    return True
+    changed = apply_ground_truth_bias(mud, wetter=True, rationale=entry.rationale)
+    if changed:
+        _sync_mud_intelligence(result, mud)
+        _lift_mud_warning(result, mud)
+    return changed
 
 
 __all__ = [

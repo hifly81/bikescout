@@ -363,6 +363,13 @@ def _run_gonogo_for_request(
         return None, f"{type(exc).__name__}: {exc}"
 
 
+def _set_progress(progress_bar: Any, value: int, text: str) -> None:
+    """Advance the optional mission progress bar without failing the turn."""
+    if progress_bar is None:
+        return
+    progress_bar.progress(max(0, min(100, int(value))), text=text)
+
+
 def _execute_and_store_request(plan_request: dict) -> None:
     with st.chat_message("assistant"):
         assistant_text, had_visual_result = execute_plan_request(plan_request)
@@ -457,33 +464,43 @@ def render_chat_tab(llm: LlamaChatModel | None, model_name: str = "unknown") -> 
     )
 
     with st.chat_message("assistant"):
+        progress_bar = st.progress(5, text="Interpreting your request with the local model...")
         with turn_trace(
             session_id=get_or_create_session_id(),
             user_input=prompt,
             model_name=model_name,
         ) as trace:
-            with trace.llm_generation(
-                model=model_name,
-                input_data=[
-                    {"role": str(item.get("role", "")), "content": str(item.get("content", ""))}
-                    for item in llm_messages
-                ],
-            ) as generation:
-                usage_sink: dict[str, int] = {}
-                raw_output = generate_tactical_response(
-                    llm_messages,
-                    llm,
-                    mission_context=st.session_state.get("mission_context"),
-                    usage_sink=usage_sink,
-                    rider_knowledge=rider_knowledge.as_prompt_block(
-                        bike_type=knowledge_bike, zone=knowledge_zone
-                    ),
-                )
-                generation.output = raw_output
-                generation.usage = usage_sink or None
+            with st.spinner("Interpreting your request..."):
+                with trace.llm_generation(
+                    model=model_name,
+                    input_data=[
+                        {
+                            "role": str(item.get("role", "")),
+                            "content": str(item.get("content", "")),
+                        }
+                        for item in llm_messages
+                    ],
+                ) as generation:
+                    usage_sink: dict[str, int] = {}
+                    raw_output = generate_tactical_response(
+                        llm_messages,
+                        llm,
+                        mission_context=st.session_state.get("mission_context"),
+                        usage_sink=usage_sink,
+                        rider_knowledge=rider_knowledge.as_prompt_block(
+                            bike_type=knowledge_bike, zone=knowledge_zone
+                        ),
+                    )
+                    generation.output = raw_output
+                    generation.usage = usage_sink or None
 
+            _set_progress(progress_bar, 15, "Request interpreted. Preparing the route analysis...")
             final_briefing, had_visual_result = process_local_mcp_request(
-                raw_output, prompt, trace=trace, model_name=model_name
+                raw_output,
+                prompt,
+                trace=trace,
+                model_name=model_name,
+                progress_bar=progress_bar,
             )
             trace.set_output({"briefing": final_briefing, "had_visual_result": had_visual_result})
 
@@ -700,6 +717,7 @@ def process_local_mcp_request(
     user_input: str,
     trace: TurnTrace | None = None,
     model_name: str = "unknown",
+    progress_bar: Any = None,
 ) -> tuple[str, bool]:
     trace = trace or TurnTrace()
     res_data = None
@@ -707,6 +725,8 @@ def process_local_mcp_request(
     had_visual_result = False
 
     with st.status("Executing analysis...", expanded=True) as status_box:
+        if progress_bar is None:
+            progress_bar = st.progress(0, text="Executing analysis...")
         try:
             clean_json_str = raw_llm_json.strip()
             if clean_json_str.startswith("```json"):
@@ -722,6 +742,7 @@ def process_local_mcp_request(
             raw_args = dict(args)
             knowledge = compute_user_knowledge(_current_user_id())
             fresh_mission = not bool(st.session_state.get("mission_context"))
+            _set_progress(progress_bar, 20, "Request understood.")
 
             # User-friendly date guard: catch invalid/too-far dates even when model set can_execute=false.
             raw_target_date = args.get("target_date") or args.get("gonogo_target_date")
@@ -733,6 +754,9 @@ def process_local_mcp_request(
                     default_date = get_default_analysis_date().isoformat()
                     max_date = get_max_analysis_date().isoformat()
                     status_box.update(label="Date not supported", state="error")
+                    _set_progress(
+                        progress_bar, 20, "Analysis stopped: date outside the forecast window."
+                    )
                     friendly = (
                         f"Non posso generare l'analisi per la data **{raw_target_date}**. "
                         f"Le previsioni meteo oltre 5 giorni non sono abbastanza affidabili. "
@@ -750,12 +774,18 @@ def process_local_mcp_request(
                         default_date = get_default_analysis_date().isoformat()
                         max_date = get_max_analysis_date().isoformat()
                         status_box.update(label="Date not supported", state="error")
+                        _set_progress(
+                            progress_bar,
+                            20,
+                            "Analysis stopped: date outside the forecast window.",
+                        )
                         return (
                             f"Non posso generare l'analisi per la data **{dm}**. "
                             f"Le previsioni meteo oltre 5 giorni non sono abbastanza affidabili. "
                             f"Scegli una data tra **{default_date}** (domani) e **{max_date}**."
                         ), False
                 status_box.update(label="Completed", state="complete")
+                _set_progress(progress_bar, 100, "Analysis complete.")
                 return briefing_text, False
 
             tool_name = tool_data.get("name")
@@ -786,6 +816,7 @@ def process_local_mcp_request(
 
             if tool_name != "trail_scout_simple":
                 status_box.update(label="Completed", state="complete")
+                _set_progress(progress_bar, 100, "Analysis complete.")
                 return briefing_text, False
 
             route_mode = resolve_route_mode(args, user_input)
@@ -795,11 +826,14 @@ def process_local_mcp_request(
             location_query = resolve_location_query(args, user_input)
             if not location_query:
                 status_box.update(label="Geolocation failed", state="error")
+                _set_progress(progress_bar, 35, "Analysis stopped: starting location missing.")
                 return "Please specify a starting location.", False
 
+            _set_progress(progress_bar, 35, "Resolving the starting location...")
             geo = geocode_location(location_name=location_query)
             if getattr(geo, "status", None) != "Success":
                 status_box.update(label="Geolocation failed", state="error")
+                _set_progress(progress_bar, 35, "Analysis stopped: location not found.")
                 return f"Could not geocode: {location_query}", False
 
             if route_mode == "point_to_point":
@@ -812,11 +846,13 @@ def process_local_mcp_request(
                         dest_name = ab[1]
                 if not dest_name:
                     status_box.update(label="Missing destination", state="error")
+                    _set_progress(progress_bar, 35, "Analysis stopped: destination missing.")
                     return "Please specify both start and destination.", False
 
                 geo_dest = geocode_location(location_name=dest_name)
                 if getattr(geo_dest, "status", None) != "Success":
                     status_box.update(label="Destination geolocation failed", state="error")
+                    _set_progress(progress_bar, 35, "Analysis stopped: destination not found.")
                     return f"Could not geocode destination: {dest_name}", False
 
                 dest_lat = float(geo_dest.lat)
@@ -826,6 +862,7 @@ def process_local_mcp_request(
             args["latitude"] = geo.lat
             args["longitude"] = geo.lon
             display_name = getattr(geo, "display_name", location_query)
+            _set_progress(progress_bar, 45, "Location resolved. Preparing the mission...")
 
             raw_distance = ext_cast(args.get("distance"), float, 25.0)
             if raw_distance and raw_distance > 1000:
@@ -1045,6 +1082,7 @@ def process_local_mcp_request(
             log_payload("LLM_ARGS", args)
 
             set_active_knowledge_zone(display_name)
+            _set_progress(progress_bar, 55, "Scouting route, weather, terrain and TAEL mud...")
             with trace.tool_call(name="trail_scout_simple", args=valid_args) as tool_record:
                 result = trail_scout_simple(**valid_args)
                 res_data = cast(
@@ -1054,6 +1092,7 @@ def process_local_mcp_request(
                 tool_record.output = res_data
 
             status_box.update(label="Checking ride window...", state="running")
+            _set_progress(progress_bar, 75, "Route ready. Checking the ride window...")
             gonogo_duration = ext_cast(args.get("gonogo_duration_hours"), float, 2.0)
             gonogo_result, gonogo_error = _run_gonogo_for_request(
                 {
@@ -1074,6 +1113,9 @@ def process_local_mcp_request(
                 compute_user_knowledge(_current_user_id()),
                 str(display_name or extract_location_hint(user_input) or ""),
             )
+            _set_progress(
+                progress_bar, 90, "Ride window checked. Preparing the briefing and exports..."
+            )
 
             log_payload("ENGINE_RESPONSE", res_data)
             log_advisories(res_data.get("warnings"))
@@ -1085,6 +1127,7 @@ def process_local_mcp_request(
 
             if not res_data or res_data.get("status") != "Success":
                 status_box.update(label="Route planning failed", state="error")
+                _set_progress(progress_bar, 75, "Analysis stopped: no route matched.")
                 if route_mode == "point_to_point":
                     st.error(
                         "No valid A → B route matched the current parameters. Try adjusting start/destination or bike setup."
@@ -1096,6 +1139,7 @@ def process_local_mcp_request(
                 return "The system could not generate a route for this configuration.", False
 
             status_box.update(label="Analysis complete", state="complete")
+            _set_progress(progress_bar, 100, "Analysis complete.")
 
             _persist_ride(
                 prompt=user_input,

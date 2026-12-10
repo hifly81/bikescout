@@ -137,20 +137,8 @@
 
         <h2>Local Ground-Truth Calibration</h2>
         <p>TAEL ships with no field calibration. When a rider records <strong>actual trail mud</strong> in the local Ride Log, BikeScout compares it with the stored forecast for the same area and soil. Once at least two off-road feedback rows exist, the difference becomes a learned <code>mud_ground_truth</code> signal.</p>
-        <p>If those rides were <strong>wetter than forecast</strong>, the next analysis for that area and soil is made more conservative:</p>
-        <ul>
-            <li>the effective TAEL thresholds move down one severity category for that analysis;</li>
-            <li><code>mud_risk_score</code>, traction risk and trail-damage risk move up one bounded step (never past Extreme);</li>
-            <li>model confidence is capped at <code>low</code> and an explicit warning is emitted;</li>
-            <li>the Go/No-Go planner raises the audible mud index to the same next-category floor, re-applies its mud penalty and recomputes the verdict from the published cut-offs.</li>
-        </ul>
-        <p>The global coefficients and configured threshold values are not changed, no model weights are trained, and the raw moisture index, baseline labels and previous verdict stay visible in metadata for provenance. The same adjustment is applied inside the MCP tools (<code>trail_scout</code>, <code>trail_scout_simple</code>, <code>ride_window_planner</code>) when they can bind the signed-in app, <code>BIKESCOUT_USER</code> or the single local account, so agents and the GUI return the same conservative estimate. Explicit user requests and guided-form values always win. Feedback that says an area is drier than forecast does not make the estimate more optimistic.</p>
+        <p>If those rides were <strong>wetter than forecast</strong>, the next analysis for that area and soil is made more conservative.</p>
 
-        <div class="mt-16 flex flex-wrap gap-4">
-            <span class="bg-slate-900 border border-slate-700 px-3 py-1 text-[10px] mono uppercase text-slate-400">#Weather-History</span>
-            <span class="bg-slate-900 border border-slate-700 px-3 py-1 text-[10px] mono uppercase text-slate-400">#Heuristic-Model</span>
-            <span class="bg-slate-900 border border-slate-700 px-3 py-1 text-[10px] mono uppercase text-slate-400">#TAEL®</span>
-        </div>
     </div>
 </article>
     

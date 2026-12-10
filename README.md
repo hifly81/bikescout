@@ -92,11 +92,6 @@ The briefing includes route geometry, surface breakdown, elevation and climbs, w
 | `hydration_scout` | Hydration and electrolyte plan. |
 | `analyze_gpx_track` | Imported track and race audit. |
 
-Resources: `bikescout://altimetry/{filename}`, `bikescout://maps/{filename}`, `bikescout://gpx/{filename}`, `bikescout://race/{filename}`.
-
-### Local ground truth in MCP tools
-
-MCP tools keep the same signatures, but they share the local rider calibration. When the server can bind an account — the signed-in Streamlit app, the `BIKESCOUT_USER` environment variable, or the only account in `~/.bikescout/ride_log.sqlite` — post-ride mud feedback for the matching area and soil makes `trail_scout`, `trail_scout_simple` and `ride_window_planner` more conservative. The app supplies the area hint; standalone clients match the nearest learned area/soil centroid within 10 km. Asphalt windows are never adjusted, explicit arguments still win, and no schema or model weights change.
 
 ## Demo
 

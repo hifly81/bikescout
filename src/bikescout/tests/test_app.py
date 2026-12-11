@@ -23,6 +23,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from streamlit.testing.v1 import AppTest
@@ -460,6 +461,54 @@ class TestAppScript:
         assert mcp_server.ORS_API_KEY is None
         assert os.getenv("ORS_API_KEY") is None
         assert at.form_submit_button[0].disabled
+
+    def test_sidebar_offers_remote_ai_engine_selection(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ORS_API_KEY", "test-key")
+
+        at = _new_app()
+        at.session_state["llm_engine"] = "OpenRouter"
+        at.run()
+
+        assert not at.exception
+        labels = [item.label for item in at.sidebar.text_input]
+        assert "OpenRouter API key" in labels
+        assert "Model ID" in labels
+        assert any("never written to disk" in item.value for item in at.sidebar.caption)
+
+    def test_chat_planner_uses_the_selected_remote_model(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ORS_API_KEY", "test-key")
+
+        captured: dict[str, Any] = {}
+
+        def fake_load_remote(selection):
+            captured["selection"] = selection
+            return "fake-remote-model"
+
+        monkeypatch.setattr("bikescout.app_llm.load_remote_llm", fake_load_remote)
+        monkeypatch.setattr(
+            "bikescout.app_llm.generate_tactical_response",
+            lambda *args, **kwargs: json.dumps(
+                {"briefing": "Remote ready.", "can_execute": False, "tool": None}
+            ),
+        )
+
+        at = _new_app()
+        at.session_state["llm_engine"] = "OpenRouter"
+        at.session_state["remote_api_key_openrouter"] = "sk-test"
+        at.session_state["remote_model_text_openrouter"] = "openai/gpt-5.4-mini"
+        at.session_state["workspace_tab_selector"] = "Chat Planner"
+        at.session_state["pending_chat_prompt"] = "45 km MTB loop near Trento"
+        at.run()
+
+        assert not at.exception
+        selection = captured["selection"]
+        assert selection.is_remote
+        assert selection.provider == "openrouter"
+        assert selection.api_key == "sk-test"
+        assert selection.model_id == "openai/gpt-5.4-mini"
+        assert at.session_state["messages"][-1]["content"] == "Remote ready."
 
     def test_gpx_audit_shows_weather_and_model_provenance(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)

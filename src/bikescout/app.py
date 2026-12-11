@@ -60,10 +60,13 @@ from bikescout.app_helpers import (
     wants_overlay,
 )
 from bikescout.app_llm import (
+    REMOTE_PROVIDERS,
     LlamaChatModel,
+    RemoteChatModel,
     generate_tactical_response,
     get_local_model_path,
     load_llm,
+    load_remote_llm,
 )
 from bikescout.app_observability import (
     TurnTrace,
@@ -385,7 +388,11 @@ def _execute_and_store_request(plan_request: dict) -> None:
     )
 
 
-def render_chat_tab(llm: LlamaChatModel | None, model_name: str = "unknown") -> None:
+def render_chat_tab(
+    llm: LlamaChatModel | RemoteChatModel | None,
+    model_name: str = "unknown",
+    llm_hint: str = "",
+) -> None:
     section_intro(
         "AI Ride Planner",
         "Chat with BikeScout to generate route plans, tactical overlays, logistics, and exports.",
@@ -448,7 +455,9 @@ def render_chat_tab(llm: LlamaChatModel | None, model_name: str = "unknown") -> 
 
     if llm is None:
         with st.chat_message("assistant"):
-            st.error("Local model not available. Download a model from the sidebar first.")
+            st.error(
+                llm_hint or "AI model not available. Configure the AI engine in the sidebar first."
+            )
         return
 
     st.session_state["messages"].append({"role": "user", "content": prompt})
@@ -464,7 +473,9 @@ def render_chat_tab(llm: LlamaChatModel | None, model_name: str = "unknown") -> 
     )
 
     with st.chat_message("assistant"):
-        progress_bar = st.progress(5, text="Interpreting your request with the local model...")
+        progress_bar = st.progress(
+            5, text="Interpreting your request with the selected AI model..."
+        )
         with turn_trace(
             session_id=get_or_create_session_id(),
             user_input=prompt,
@@ -482,15 +493,25 @@ def render_chat_tab(llm: LlamaChatModel | None, model_name: str = "unknown") -> 
                     ],
                 ) as generation:
                     usage_sink: dict[str, int] = {}
-                    raw_output = generate_tactical_response(
-                        llm_messages,
-                        llm,
-                        mission_context=st.session_state.get("mission_context"),
-                        usage_sink=usage_sink,
-                        rider_knowledge=rider_knowledge.as_prompt_block(
-                            bike_type=knowledge_bike, zone=knowledge_zone
-                        ),
-                    )
+                    try:
+                        raw_output = generate_tactical_response(
+                            llm_messages,
+                            llm,
+                            mission_context=st.session_state.get("mission_context"),
+                            usage_sink=usage_sink,
+                            rider_knowledge=rider_knowledge.as_prompt_block(
+                                bike_type=knowledge_bike, zone=knowledge_zone
+                            ),
+                        )
+                    except Exception as exc:  # noqa: BLE001 - surface provider failures
+                        message = f"AI request failed: {exc}"
+                        generation.output = message
+                        progress_bar.empty()
+                        st.error(message)
+                        st.session_state["messages"].append(
+                            {"role": "assistant", "content": message}
+                        )
+                        return
                     generation.output = raw_output
                     generation.usage = usage_sink or None
 
@@ -2091,7 +2112,7 @@ def main() -> None:
 
     user = _require_auth()
 
-    selected_model_name, n_layers = render_sidebar()
+    selection = render_sidebar()
     with st.sidebar:
         st.divider()
         st.caption(f"Signed in as {user['username']}")
@@ -2099,11 +2120,24 @@ def main() -> None:
             _sign_out()
     render_rider_knowledge_panel(user)
     _sync_ors_api_key_from_ui()
-    llm = (
-        load_llm(selected_model_name, n_layers)
-        if os.path.exists(get_local_model_path(selected_model_name))
-        else None
-    )
+
+    if selection.is_remote:
+        llm = load_remote_llm(selection)
+        provider = REMOTE_PROVIDERS.get(selection.provider)
+        provider_label = provider.label if provider else "the selected provider"
+        llm_hint = (
+            f"Configure the {provider_label} API key and model in the sidebar "
+            "to use the chat planner."
+        )
+        model_label = selection.trace_name
+    else:
+        llm = (
+            load_llm(selection.name, selection.n_gpu_layers)
+            if os.path.exists(get_local_model_path(selection.name))
+            else None
+        )
+        llm_hint = "Local model not available. Download a model from the sidebar first."
+        model_label = selection.name
 
     tab_options = ["Plan a Ride", "Chat Planner", "GPX Audit", "Ride Log"]
 
@@ -2126,7 +2160,7 @@ def main() -> None:
     if current_tab == "Plan a Ride":
         render_plan_tab()
     elif current_tab == "Chat Planner":
-        render_chat_tab(llm, selected_model_name)
+        render_chat_tab(llm, model_label, llm_hint)
     elif current_tab == "GPX Audit":
         render_gpx_tab()
     else:

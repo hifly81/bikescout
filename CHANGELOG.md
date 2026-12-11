@@ -10,6 +10,7 @@
 * feat(planner): escalate mud severity when local ground truth is wetter than forecast
 * feat(gonogo): apply local mud ground truth to Go/No-Go verdicts
 * feat(mcp): apply the same local mud ground truth inside MCP tools
+* feat(planner): add cloud LLM providers (OpenRouter, OpenCode Zen, custom OpenAI-compatible)
 * fix(planner): keep the town when a chat prompt names a venue
 
 ## [1.9.1]

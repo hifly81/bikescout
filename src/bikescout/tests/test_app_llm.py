@@ -16,15 +16,24 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
+import pytest
+import requests
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from bikescout.app_llm import (
     PLACEHOLDER_ASSISTANT,
+    REMOTE_PROVIDERS,
     LlamaChatModel,
+    LlmSelection,
+    RemoteChatModel,
+    RemoteLlmError,
     build_tactical_chain,
+    fetch_remote_models,
     generate_tactical_response,
+    load_remote_llm,
     to_langchain_messages,
 )
 
@@ -250,3 +259,301 @@ class TestGenerateTacticalResponse:
             [{"role": "user", "content": "hi"}], _model(llm), usage_sink=usage_sink
         )
         assert usage_sink == {"input_tokens": 120, "output_tokens": 30, "total_tokens": 150}
+
+
+class FakeResponse:
+    """Minimal requests response double for cloud provider calls."""
+
+    def __init__(
+        self,
+        status_code: int = 200,
+        payload: Any = None,
+        text: str = "",
+        json_error: bool = False,
+    ):
+        self.status_code = status_code
+        self._payload = payload
+        self.text = text
+        self._json_error = json_error
+
+    def json(self) -> Any:
+        if self._json_error:
+            raise ValueError("not json")
+        return self._payload
+
+
+def _remote_model(**kwargs: Any) -> RemoteChatModel:
+    defaults: dict[str, Any] = {
+        "provider": "openrouter",
+        "model_id": "openai/gpt-5.4-mini",
+        "api_key": "sk-test-secret",
+        "base_url": "https://openrouter.ai/api/v1",
+    }
+    defaults.update(kwargs)
+    return RemoteChatModel(**defaults)
+
+
+class TestRemoteProviders:
+    def test_builtin_providers_expose_openai_compatible_endpoints(self):
+        assert REMOTE_PROVIDERS["openrouter"].base_url == "https://openrouter.ai/api/v1"
+        assert REMOTE_PROVIDERS["opencode"].base_url == ("https://opencode.ai/inference/openai/v1")
+        assert REMOTE_PROVIDERS["custom"].base_url == ""
+
+    def test_selection_trace_name_includes_provider(self):
+        selection = LlmSelection(
+            backend="remote",
+            name="openai/gpt-5.4-mini",
+            provider="openrouter",
+            model_id="openai/gpt-5.4-mini",
+        )
+        assert selection.is_remote
+        assert selection.trace_name == "OpenRouter: openai/gpt-5.4-mini"
+
+    def test_local_selection_trace_name_is_the_model_name(self):
+        selection = LlmSelection(backend="local", name="Qwen3.5-9B")
+        assert not selection.is_remote
+        assert selection.trace_name == "Qwen3.5-9B"
+
+
+class TestRemoteChatModel:
+    def test_posts_chat_completion_and_maps_usage(self, monkeypatch):
+        calls: list[dict[str, Any]] = []
+
+        def fake_post(url, json=None, headers=None, timeout=None):
+            calls.append({"url": url, "json": json, "headers": headers, "timeout": timeout})
+            return FakeResponse(
+                200,
+                {
+                    "choices": [{"message": {"content": '  {"briefing": "ok"}  '}}],
+                    "usage": {
+                        "prompt_tokens": 10,
+                        "completion_tokens": 4,
+                        "total_tokens": 14,
+                    },
+                },
+            )
+
+        monkeypatch.setattr("bikescout.app_llm.requests.post", fake_post)
+        model = _remote_model().with_response_format(
+            {"type": "json_object", "schema": {"type": "object"}}
+        )
+        result = model.invoke([SystemMessage(content="rules"), HumanMessage(content="a ride")])
+
+        assert result.content == '{"briefing": "ok"}'
+        assert result.usage_metadata == {
+            "input_tokens": 10,
+            "output_tokens": 4,
+            "total_tokens": 14,
+        }
+        call = calls[0]
+        assert call["url"] == "https://openrouter.ai/api/v1/chat/completions"
+        assert call["json"]["model"] == "openai/gpt-5.4-mini"
+        assert call["json"]["temperature"] == 0.0
+        assert call["json"]["max_tokens"] == 1024
+        assert call["json"]["response_format"] == {"type": "json_object"}
+        assert call["json"]["messages"] == [
+            {"role": "system", "content": "rules"},
+            {"role": "user", "content": "a ride"},
+        ]
+        assert call["headers"]["Authorization"] == "Bearer sk-test-secret"
+        assert call["timeout"] == 60.0
+
+    def test_retries_without_response_format_when_rejected(self, monkeypatch):
+        calls: list[dict[str, Any]] = []
+
+        def fake_post(url, json=None, headers=None, timeout=None):
+            calls.append(json or {})
+            if len(calls) == 1:
+                return FakeResponse(
+                    400,
+                    {"error": {"message": "response_format is not supported"}},
+                )
+            return FakeResponse(200, {"choices": [{"message": {"content": "{}"}}]})
+
+        monkeypatch.setattr("bikescout.app_llm.requests.post", fake_post)
+        result = (
+            _remote_model()
+            .with_response_format({"type": "json_object"})
+            .invoke([HumanMessage(content="hi")])
+        )
+
+        assert result.content == "{}"
+        assert calls[0]["response_format"] == {"type": "json_object"}
+        assert "response_format" not in calls[1]
+
+    def test_retries_with_max_completion_tokens(self, monkeypatch):
+        calls: list[dict[str, Any]] = []
+
+        def fake_post(url, json=None, headers=None, timeout=None):
+            calls.append(json or {})
+            if len(calls) == 1:
+                return FakeResponse(
+                    400,
+                    {"error": {"message": "Unsupported parameter: 'max_tokens'"}},
+                )
+            return FakeResponse(200, {"choices": [{"message": {"content": "{}"}}]})
+
+        monkeypatch.setattr("bikescout.app_llm.requests.post", fake_post)
+        _remote_model().invoke([HumanMessage(content="hi")])
+
+        assert calls[0]["max_tokens"] == 1024
+        assert calls[1]["max_completion_tokens"] == 1024
+        assert "max_tokens" not in calls[1]
+
+    def test_reports_provider_error_without_leaking_the_key(self, monkeypatch):
+        def fake_post(url, json=None, headers=None, timeout=None):
+            return FakeResponse(
+                401,
+                {"error": {"message": "Invalid API key"}},
+            )
+
+        monkeypatch.setattr("bikescout.app_llm.requests.post", fake_post)
+        with pytest.raises(RemoteLlmError) as excinfo:
+            _remote_model().invoke([HumanMessage(content="hi")])
+
+        message = str(excinfo.value)
+        assert "OpenRouter request failed (401)" in message
+        assert "Invalid API key" in message
+        assert "sk-test-secret" not in message
+
+    def test_wraps_network_errors(self, monkeypatch):
+        def fake_post(url, json=None, headers=None, timeout=None):
+            raise requests.ConnectionError("offline")
+
+        monkeypatch.setattr("bikescout.app_llm.requests.post", fake_post)
+        with pytest.raises(RemoteLlmError, match="Could not reach OpenRouter"):
+            _remote_model().invoke([HumanMessage(content="hi")])
+
+    def test_rejects_empty_choices(self, monkeypatch):
+        def fake_post(url, json=None, headers=None, timeout=None):
+            return FakeResponse(200, {"choices": []})
+
+        monkeypatch.setattr("bikescout.app_llm.requests.post", fake_post)
+        with pytest.raises(RemoteLlmError, match="returned no choices"):
+            _remote_model().invoke([HumanMessage(content="hi")])
+
+
+class TestFetchRemoteModels:
+    def test_filters_non_chat_and_non_text_models(self, monkeypatch):
+        def fake_get(url, headers=None, timeout=None):
+            return FakeResponse(
+                200,
+                {
+                    "data": [
+                        {
+                            "id": "openai/gpt-5.4-mini",
+                            "architecture": {"output_modalities": ["text"]},
+                        },
+                        {
+                            "id": "google/nano-banana-3",
+                            "architecture": {"output_modalities": ["image"]},
+                        },
+                        {
+                            "id": "text-embedding-3-small",
+                            "architecture": {"output_modalities": ["text"]},
+                        },
+                        {"id": "openai/gpt-6.2-sol:batch"},
+                    ]
+                },
+            )
+
+        monkeypatch.setattr("bikescout.app_llm.requests.get", fake_get)
+        assert fetch_remote_models("openrouter") == ["openai/gpt-5.4-mini"]
+
+    def test_filters_opencode_models_by_type(self, monkeypatch):
+        def fake_get(url, headers=None, timeout=None):
+            return FakeResponse(
+                200,
+                {
+                    "data": [
+                        {"id": "gpt-5.4-mini", "type": "chat"},
+                        {"id": "text-embedding-3-small", "type": "embedding"},
+                        {"id": "kimi-k3", "type": "chat"},
+                    ]
+                },
+            )
+
+        monkeypatch.setattr("bikescout.app_llm.requests.get", fake_get)
+        assert fetch_remote_models("opencode") == ["gpt-5.4-mini", "kimi-k3"]
+
+    def test_custom_provider_has_no_model_endpoint(self, monkeypatch):
+        def fake_get(*args, **kwargs):
+            raise AssertionError("no request expected")
+
+        monkeypatch.setattr("bikescout.app_llm.requests.get", fake_get)
+        assert fetch_remote_models("custom") == []
+
+    def test_reports_model_list_failures(self, monkeypatch):
+        def fake_get(url, headers=None, timeout=None):
+            return FakeResponse(500, {"error": {"message": "upstream down"}})
+
+        monkeypatch.setattr("bikescout.app_llm.requests.get", fake_get)
+        with pytest.raises(RemoteLlmError, match="OpenRouter model list failed"):
+            fetch_remote_models("openrouter")
+
+
+class TestLoadRemoteLlm:
+    def test_builds_model_from_complete_selection(self):
+        selection = LlmSelection(
+            backend="remote",
+            name="openai/gpt-5.4-mini",
+            provider="openrouter",
+            model_id="openai/gpt-5.4-mini",
+            api_key="sk-test",
+            base_url="https://openrouter.ai/api/v1",
+        )
+        model = load_remote_llm(selection)
+        assert model is not None
+        assert model.model_id == "openai/gpt-5.4-mini"
+        assert model.extra_headers["X-Title"] == "BikeScout"
+
+    def test_requires_key_model_and_base_url(self):
+        selection = LlmSelection(
+            backend="remote",
+            name="x",
+            provider="openrouter",
+            model_id="x",
+            api_key="",
+            base_url="https://openrouter.ai/api/v1",
+        )
+        assert load_remote_llm(selection) is None
+
+    def test_ignores_local_selection(self):
+        assert load_remote_llm(LlmSelection(backend="local", name="Qwen3.5-9B")) is None
+
+
+class TestRemotePromptSchema:
+    def test_remote_prompt_embeds_json_schema(self, monkeypatch):
+        captured: dict[str, Any] = {}
+
+        def fake_post(url, json=None, headers=None, timeout=None):
+            captured["payload"] = json
+            return FakeResponse(
+                200,
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": '{"briefing": "ok", "tool": null, "can_execute": false}'
+                            }
+                        }
+                    ]
+                },
+            )
+
+        monkeypatch.setattr("bikescout.app_llm.requests.post", fake_post)
+        result = generate_tactical_response(
+            [{"role": "user", "content": "a ride"}], _remote_model()
+        )
+
+        assert json.loads(result)["briefing"] == "ok"
+        system_prompt = captured["payload"]["messages"][0]["content"]
+        assert "Return exactly one JSON object that matches this JSON schema:" in system_prompt
+        assert '"required": ["briefing", "tool", "can_execute"]' in system_prompt
+        assert captured["payload"]["response_format"] == {"type": "json_object"}
+
+    def test_local_prompt_does_not_embed_schema(self):
+        llm = StubLlama("{}")
+        generate_tactical_response([{"role": "user", "content": "a ride"}], _model(llm))
+        system_prompt = llm.calls[0]["messages"][0]["content"]
+        assert "Return exactly one JSON object that matches this JSON schema:" not in system_prompt

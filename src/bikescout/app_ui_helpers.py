@@ -33,11 +33,18 @@ from bikescout.app_helpers import (
 from bikescout.app_llm import (
     AVAILABLE_MODELS,
     CUSTOM_MODEL_OPTION,
+    LOCAL_BACKEND,
     LOCAL_MODELS_DIR,
+    REMOTE_BACKEND,
+    REMOTE_PROVIDERS,
+    LlmSelection,
+    RemoteLlmError,
+    fetch_remote_models,
     get_local_model_path,
     get_model_config,
     get_model_size_label,
     load_custom_model_config,
+    remote_env_api_key,
     save_custom_model_config,
 )
 from bikescout.auth import (
@@ -1215,7 +1222,119 @@ def render_rider_knowledge_panel(user: Mapping[str, Any]) -> None:
             st.rerun()
 
 
-def render_sidebar() -> tuple[str, int]:
+def _render_clear_chat_button() -> None:
+    """Render the shared chat reset button in the sidebar."""
+    if st.button("Clear chat & mission", use_container_width=True, key="clear_chat_button"):
+        st.session_state["messages"] = []
+        st.session_state["mission_context"] = {}
+        st.session_state["mission_history"] = []
+        st.session_state["last_location_query"] = None
+        st.session_state["last_raw_distance"] = 25.0
+        st.rerun()
+
+
+def _render_remote_model_controls(provider: str) -> LlmSelection:
+    """Render the cloud provider controls and return the selected engine."""
+    cfg = REMOTE_PROVIDERS[provider]
+    key_name = f"remote_api_key_{provider}"
+    if key_name not in st.session_state:
+        st.session_state[key_name] = remote_env_api_key(provider)
+
+    api_key = st.text_input(
+        f"{cfg.label} API key",
+        type="password",
+        key=key_name,
+        help="Kept in this session only; never written to disk.",
+    )
+
+    if provider == "custom":
+        if "remote_custom_base_url" not in st.session_state:
+            st.session_state["remote_custom_base_url"] = os.getenv(
+                "BIKESCOUT_REMOTE_BASE_URL", ""
+            ).strip()
+        base_url = st.text_input(
+            "Base URL",
+            key="remote_custom_base_url",
+            placeholder="https://api.example.com/v1",
+            help="OpenAI-compatible base URL without /chat/completions.",
+        )
+    else:
+        base_url = cfg.base_url
+        st.caption(f"Endpoint: {base_url}")
+        if cfg.docs_url:
+            st.caption(f"API keys: {cfg.docs_url}")
+
+    models_key = f"remote_models_{provider}"
+    models = st.session_state.get(models_key)
+    if not isinstance(models, list):
+        models = []
+
+    if cfg.models_url:
+        if st.button(
+            "Load available models",
+            key=f"remote_load_models_{provider}",
+            use_container_width=True,
+        ):
+            try:
+                fetched = fetch_remote_models(provider, str(api_key or ""))
+            except RemoteLlmError as exc:
+                st.error(str(exc))
+                fetched = []
+            st.session_state[models_key] = fetched
+            models = fetched
+            if fetched:
+                st.success(f"Loaded {len(fetched)} chat models.")
+            else:
+                st.warning("No chat models returned. Enter the model ID manually.")
+
+    model_id = ""
+    if models:
+        default_model = cfg.default_model
+        index = models.index(default_model) if default_model in models else 0
+        model_id = str(
+            st.selectbox(
+                "Model",
+                models,
+                index=index,
+                key=f"remote_model_choice_{provider}",
+            )
+        )
+        with st.expander("Use a different model ID"):
+            manual = st.text_input(
+                "Custom model ID",
+                key=f"remote_model_manual_{provider}",
+                placeholder=cfg.default_model or "provider/model",
+            )
+        if manual.strip():
+            model_id = manual.strip()
+    else:
+        text_key = f"remote_model_text_{provider}"
+        if text_key not in st.session_state:
+            st.session_state[text_key] = cfg.default_model
+        model_id = str(
+            st.text_input(
+                "Model ID",
+                key=text_key,
+                placeholder=cfg.default_model or "provider/model",
+            )
+        )
+
+    st.caption(
+        "Prompts and mission details are sent to the selected provider. "
+        "The API key stays in this session and is never written to disk."
+    )
+    _render_clear_chat_button()
+    return LlmSelection(
+        backend=REMOTE_BACKEND,
+        name=model_id.strip(),
+        provider=provider,
+        model_id=model_id.strip(),
+        api_key=str(api_key or "").strip(),
+        base_url=str(base_url or "").strip(),
+    )
+
+
+def render_sidebar() -> LlmSelection:
     with st.sidebar:
         st.markdown(
             """
@@ -1233,6 +1352,26 @@ def render_sidebar() -> tuple[str, int]:
             type="password",
             help="Required for routing, geocoding, trail analysis and planning controls.",
         )
+
+        st.subheader("AI engine")
+        engine_labels = {
+            "Local model (this machine)": LOCAL_BACKEND,
+            "OpenRouter": "openrouter",
+            "OpenCode Zen": "opencode",
+            "Other OpenAI-compatible": "custom",
+        }
+        selected_engine_label = cast(
+            str,
+            st.radio(
+                "Model source",
+                list(engine_labels),
+                key="llm_engine",
+                help="Pick a local GGUF model or a cloud OpenAI-compatible provider.",
+            ),
+        )
+        engine = engine_labels[selected_engine_label]
+        if engine != LOCAL_BACKEND:
+            return _render_remote_model_controls(engine)
 
         st.subheader("Local model")
         model_options = list(AVAILABLE_MODELS.keys()) + [CUSTOM_MODEL_OPTION]
@@ -1347,15 +1486,12 @@ def render_sidebar() -> tuple[str, int]:
                     st.rerun()
             st.warning("A local model is required to use the chat planner.")
 
-        if st.button("Clear chat & mission", use_container_width=True):
-            st.session_state["messages"] = []
-            st.session_state["mission_context"] = {}
-            st.session_state["mission_history"] = []
-            st.session_state["last_location_query"] = None
-            st.session_state["last_raw_distance"] = 25.0
-            st.rerun()
-
-        return selected_model_name, n_layers
+        _render_clear_chat_button()
+        return LlmSelection(
+            backend=LOCAL_BACKEND,
+            name=selected_model_name,
+            n_gpu_layers=n_layers,
+        )
 
 
 def _is_number(value) -> bool:

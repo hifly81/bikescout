@@ -19,10 +19,12 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, cast
 
+import requests
 import streamlit as st
 
 from langchain_core.callbacks import BaseCallbackHandler, CallbackManagerForLLMRun
@@ -33,7 +35,7 @@ from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.runnables import Runnable
 from llama_cpp import Llama
-from pydantic import ConfigDict
+from pydantic import ConfigDict, Field
 
 AVAILABLE_MODELS = {
     "Qwen3.5-9B": {
@@ -59,6 +61,78 @@ CUSTOM_MODEL_CONFIG_PATH = os.path.join("models", "custom_model.json")
 LOCAL_MODELS_DIR = "models"
 
 PLACEHOLDER_ASSISTANT = "Connection established. Provide input..."
+
+LOCAL_BACKEND = "local"
+REMOTE_BACKEND = "remote"
+
+
+@dataclass(frozen=True)
+class RemoteProvider:
+    """Configuration for an OpenAI-compatible cloud provider."""
+
+    label: str
+    base_url: str
+    env_var: str
+    default_model: str = ""
+    models_url: str = ""
+    docs_url: str = ""
+
+
+REMOTE_PROVIDERS: dict[str, RemoteProvider] = {
+    "openrouter": RemoteProvider(
+        label="OpenRouter",
+        base_url="https://openrouter.ai/api/v1",
+        env_var="OPENROUTER_API_KEY",
+        default_model="openai/gpt-5.4-mini",
+        models_url="https://openrouter.ai/api/v1/models",
+        docs_url="https://openrouter.ai/keys",
+    ),
+    "opencode": RemoteProvider(
+        label="OpenCode Zen",
+        base_url="https://opencode.ai/inference/openai/v1",
+        env_var="OPENCODE_API_KEY",
+        default_model="gpt-5.4-mini",
+        models_url="https://opencode.ai/zen/v1/models",
+        docs_url="https://opencode.ai/console",
+    ),
+    "custom": RemoteProvider(
+        label="Custom OpenAI-compatible",
+        base_url="",
+        env_var="BIKESCOUT_REMOTE_API_KEY",
+        docs_url="",
+    ),
+}
+
+
+@dataclass(frozen=True)
+class LlmSelection:
+    """Sidebar choice for the AI engine that powers the chat planner."""
+
+    backend: str
+    name: str
+    n_gpu_layers: int = 0
+    provider: str = ""
+    model_id: str = ""
+    api_key: str = ""
+    base_url: str = ""
+
+    @property
+    def is_remote(self) -> bool:
+        """Return True when this selection targets a cloud provider."""
+        return self.backend == REMOTE_BACKEND
+
+    @property
+    def trace_name(self) -> str:
+        """Human-readable model label used in traces and the Ride Log."""
+        if not self.is_remote:
+            return self.name
+        provider = REMOTE_PROVIDERS.get(self.provider)
+        label = provider.label if provider else self.provider
+        return f"{label}: {self.model_id}"
+
+
+class RemoteLlmError(RuntimeError):
+    """Raised when a cloud OpenAI-compatible request cannot be completed."""
 
 
 def to_langchain_messages(
@@ -154,6 +228,170 @@ def _to_llama_message(message: BaseMessage) -> dict[str, str]:
     else:
         role = "user"
     return {"role": role, "content": str(message.content)}
+
+
+class RemoteChatModel(BaseChatModel):
+    """LangChain chat model backed by an OpenAI-compatible cloud endpoint.
+
+    The adapter intentionally uses the standard ``/chat/completions`` contract
+    with ``requests`` so BikeScout does not need a provider-specific SDK. The
+    structured response format is flattened to ``json_object`` and the full
+    schema is added to the system prompt by ``generate_tactical_response``.
+    """
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    provider: str = ""
+    model_id: str
+    api_key: str
+    base_url: str
+    temperature: float = 0.0
+    max_tokens: int = 1024
+    response_format: dict[str, Any] | None = None
+    timeout: float = 60.0
+    extra_headers: dict[str, str] = Field(default_factory=dict)
+
+    @property
+    def _llm_type(self) -> str:
+        return "bikescout_remote"
+
+    @property
+    def provider_label(self) -> str:
+        """Return the provider label used in user-facing errors."""
+        provider = REMOTE_PROVIDERS.get(self.provider)
+        return provider.label if provider else (self.provider or "Remote provider")
+
+    @property
+    def include_schema_in_prompt(self) -> bool:
+        """OpenAI-compatible providers receive the JSON schema in the prompt."""
+        return True
+
+    def with_response_format(self, response_format: dict[str, Any]) -> RemoteChatModel:
+        """Return a copy of the model bound to a structured response format."""
+        return self.model_copy(update={"response_format": response_format})
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: CallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        payload: dict[str, Any] = {
+            "model": self.model_id,
+            "messages": [_to_llama_message(message) for message in messages],
+            "temperature": self.temperature,
+            "max_tokens": self.max_tokens,
+        }
+        if self.response_format is not None:
+            payload["response_format"] = {"type": "json_object"}
+        if stop:
+            payload["stop"] = stop
+
+        response = self._post_chat(payload)
+        choices = response.get("choices")
+        if not isinstance(choices, list) or not choices:
+            raise RemoteLlmError(f"{self.provider_label} returned no choices.")
+
+        first = choices[0] if isinstance(choices[0], dict) else {}
+        raw_message = first.get("message")
+        message = raw_message if isinstance(raw_message, dict) else {}
+        content = message.get("content")
+        if isinstance(content, list):
+            content = "".join(
+                str(part.get("text", "")) for part in content if isinstance(part, dict)
+            )
+        if not isinstance(content, str) or not content.strip():
+            raise RemoteLlmError(f"{self.provider_label} returned an empty response.")
+
+        return ChatResult(
+            generations=[
+                ChatGeneration(
+                    message=AIMessage(
+                        content=content.strip(),
+                        usage_metadata=_usage_metadata(response),
+                    )
+                )
+            ]
+        )
+
+    def _post_chat(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Send one chat completion, retrying without unsupported options."""
+        url = f"{self.base_url.rstrip('/')}/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        headers.update(self.extra_headers)
+
+        last_detail = ""
+        for _ in range(3):
+            try:
+                response = requests.post(url, json=payload, headers=headers, timeout=self.timeout)
+            except requests.RequestException as exc:
+                raise RemoteLlmError(
+                    f"Could not reach {self.provider_label}: {type(exc).__name__}"
+                ) from exc
+
+            if response.status_code < 400:
+                try:
+                    data = response.json()
+                except ValueError as exc:
+                    raise RemoteLlmError(
+                        f"{self.provider_label} returned a non-JSON response."
+                    ) from exc
+                if not isinstance(data, dict):
+                    raise RemoteLlmError(f"{self.provider_label} returned an unexpected response.")
+                return data
+
+            detail = _response_error_detail(response)
+            if self.api_key:
+                detail = detail.replace(self.api_key, "***")
+            lowered = detail.lower()
+            if "response_format" in lowered and "response_format" in payload:
+                payload = {k: v for k, v in payload.items() if k != "response_format"}
+                last_detail = detail
+                continue
+            if "max_completion_tokens" in lowered and "max_tokens" in payload:
+                payload = {
+                    ("max_completion_tokens" if key == "max_tokens" else key): value
+                    for key, value in payload.items()
+                }
+                last_detail = detail
+                continue
+            if "max_tokens" in lowered and "max_tokens" in payload:
+                payload = {
+                    ("max_completion_tokens" if key == "max_tokens" else key): value
+                    for key, value in payload.items()
+                }
+                last_detail = detail
+                continue
+            raise RemoteLlmError(
+                f"{self.provider_label} request failed ({response.status_code}): {detail}"
+            )
+        raise RemoteLlmError(f"{self.provider_label} request failed: {last_detail}")
+
+
+def _response_error_detail(response: requests.Response) -> str:
+    """Extract a short, secret-free error message from a provider response."""
+    try:
+        data = response.json()
+    except ValueError:
+        text = response.text.strip()
+        return text[:300] or "no error details"
+    if isinstance(data, dict):
+        error = data.get("error")
+        if isinstance(error, dict):
+            message = error.get("message")
+            if message:
+                return str(message)[:300]
+        elif isinstance(error, str) and error.strip():
+            return error.strip()[:300]
+        message = data.get("message")
+        if message:
+            return str(message)[:300]
+    return str(data)[:300] or "no error details"
 
 
 def _usage_metadata(response: dict[str, Any]) -> dict[str, int] | None:
@@ -296,9 +534,118 @@ def load_llm(model_name: str, n_gpu_layers: int) -> LlamaChatModel | None:
     return LlamaChatModel(llm=llm)
 
 
+def remote_env_api_key(provider: str) -> str:
+    """Return the optional API key configured in the environment."""
+    cfg = REMOTE_PROVIDERS.get(provider)
+    if cfg is None or not cfg.env_var:
+        return ""
+    return os.getenv(cfg.env_var, "").strip()
+
+
+def load_remote_llm(selection: LlmSelection) -> RemoteChatModel | None:
+    """Build a cloud chat model from the sidebar selection, if complete."""
+    if not selection.is_remote:
+        return None
+    api_key = selection.api_key.strip()
+    model_id = selection.model_id.strip()
+    base_url = selection.base_url.strip()
+    if not api_key or not model_id or not base_url:
+        return None
+
+    headers: dict[str, str] = {}
+    if selection.provider == "openrouter":
+        headers = {
+            "HTTP-Referer": "https://github.com/hifly81/bikescout",
+            "X-Title": "BikeScout",
+        }
+    return RemoteChatModel(
+        provider=selection.provider,
+        model_id=model_id,
+        api_key=api_key,
+        base_url=base_url,
+        extra_headers=headers,
+    )
+
+
+def fetch_remote_models(provider: str, api_key: str = "", timeout: float = 15.0) -> list[str]:
+    """Return the chat model IDs advertised by a provider.
+
+    Raises:
+        RemoteLlmError: When the endpoint is unreachable or returns an error.
+    """
+    cfg = REMOTE_PROVIDERS.get(provider)
+    if cfg is None or not cfg.models_url:
+        return []
+
+    headers = {"Accept": "application/json"}
+    if api_key.strip():
+        headers["Authorization"] = f"Bearer {api_key.strip()}"
+    try:
+        response = requests.get(cfg.models_url, headers=headers, timeout=timeout)
+    except requests.RequestException as exc:
+        raise RemoteLlmError(
+            f"Could not reach {cfg.label} model list: {type(exc).__name__}"
+        ) from exc
+
+    if response.status_code >= 400:
+        detail = _response_error_detail(response)
+        raise RemoteLlmError(f"{cfg.label} model list failed ({response.status_code}): {detail}")
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise RemoteLlmError(f"{cfg.label} returned a non-JSON model list.") from exc
+
+    entries: Any = data.get("data") if isinstance(data, dict) else data
+    if not isinstance(entries, list):
+        return []
+
+    model_ids: set[str] = set()
+    for entry in entries:
+        if isinstance(entry, str):
+            model_id = entry.strip()
+        elif isinstance(entry, dict):
+            model_id = str(entry.get("id") or "").strip()
+            model_type = str(entry.get("type") or "").strip().lower()
+            architecture = entry.get("architecture")
+            outputs = (
+                architecture.get("output_modalities") if isinstance(architecture, dict) else None
+            )
+            if model_type and model_type != "chat":
+                continue
+            if isinstance(outputs, list) and "text" not in {str(item).lower() for item in outputs}:
+                continue
+        else:
+            continue
+        if not model_id or _looks_non_chat_model(model_id):
+            continue
+        model_ids.add(model_id)
+    return sorted(model_ids)
+
+
+def _looks_non_chat_model(model_id: str) -> bool:
+    """Filter obvious embedding, media and batch endpoints from a model list."""
+    lowered = model_id.lower()
+    blocked = (
+        "embed",
+        "whisper",
+        "transcrib",
+        "nano-banana",
+        "seedance",
+        "veo-",
+        "gpt-image",
+        "imagine-image",
+        "imagine-video",
+        "text-to-speech",
+        "tts",
+    )
+    if any(token in lowered for token in blocked):
+        return True
+    return lowered.endswith(":batch") or ":batch-" in lowered
+
+
 def generate_tactical_response(
     messages_history: Sequence[dict[str, Any]],
-    model: LlamaChatModel,
+    model: LlamaChatModel | RemoteChatModel,
     mission_context: dict[str, Any] | None = None,
     usage_sink: dict[str, int] | None = None,
     rider_knowledge: str | None = None,
@@ -509,6 +856,12 @@ Examples:
 {mission_block}
 {knowledge_block}
 """
+
+    if getattr(model, "include_schema_in_prompt", False):
+        system_prompt += (
+            "\nReturn exactly one JSON object that matches this JSON schema:\n"
+            f"{json.dumps(json_schema['schema'], ensure_ascii=False)}\n"
+        )
 
     history = to_langchain_messages(messages_history, limit=6)
     chain = build_tactical_chain(model.with_response_format(json_schema), system_prompt)

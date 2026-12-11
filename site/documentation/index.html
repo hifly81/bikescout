@@ -60,7 +60,7 @@
                 "Dynamic GPX Generation: Routed tracks exported with a tactical briefing."
             ],
             "screenshot": "https://hifly81.github.io/bikescout/images/preview.png",
-            "softwareRequirements": "Python 3.10+; ORS_API_KEY for routing and geocoding; local GGUF model for the GUI chat planner"
+            "softwareRequirements": "Python 3.10+; ORS_API_KEY for routing and geocoding; local GGUF model or a cloud OpenAI-compatible API key for the GUI chat planner"
         }
     </script>
 
@@ -313,7 +313,7 @@
 
 
                         <p style="margin-bottom: 1.5rem;">
-                            The <strong>BikeScout Tactical GUI</strong> is a high-performance, interactive control center designed for cyclists and trail scouts who need real-time, data-driven mission planning. Built on top of the <strong>Streamlit</strong> framework, it serves as a bridge between localized Large Language Models (LLMs) and specialized tactical tools.
+                            The <strong>BikeScout Tactical GUI</strong> is a high-performance, interactive control center designed for cyclists and trail scouts who need real-time, data-driven mission planning. Built on top of the <strong>Streamlit</strong> framework, it serves as a bridge between local or cloud Large Language Models (LLMs) and specialized tactical tools.
                         </p>
 
                         <p style="margin-bottom: 1.5rem;">
@@ -326,7 +326,7 @@
 
                         <ul style="list-style-type: none; padding: 0; margin-bottom: 2rem;">
                             <li style="margin-bottom: 0.75rem;">
-                                <strong style="color: #3b82f6;">• Local Chat Model:</strong> Supported GGUF models run locally via <code>llama-cpp-python</code>; routing, weather and map data still require network access.
+                                <strong style="color: #3b82f6;">• Local or Cloud Chat Model:</strong> Supported GGUF models run locally via <code>llama-cpp-python</code>; alternatively connect OpenRouter, OpenCode Zen or any OpenAI-compatible endpoint with your own API key, kept in the browser session only. Routing, weather and map data still require network access.
                             </li>
                             <li style="margin-bottom: 0.75rem;">
                                 <strong style="color: #3b82f6;">• Tactical Visualizations:</strong> Automatically renders high-resolution maps, elevation profiles, and weather trend charts directly within the conversation.
@@ -378,8 +378,8 @@
                                     Configure the OpenRouteService key: open <strong>Routing &amp; API</strong> in the left sidebar and enter your <code>ORS_API_KEY</code>. Keep the real key in a local, untracked <code>.env</code> or sidebar field; do not commit it.
                                 </li>
                                 <li style="margin-bottom: 1.5rem;">
-                                    Download a local chat model (optional): choose <code>Qwen3.5-9B</code>, <code>Ministral-3-8B-Instruct-2512</code>, <code>Qwen2.5-7B-Instruct</code> or a custom GGUF from the model picker.
-                                    <p style="font-size: 0.8rem; font-style: italic; color: #64748b; margin-top: 0.25rem;">Note: the built-in GGUF files are about 5–7 GB. Routing, weather and map data still need network access.</p>
+                                    Choose the AI engine (optional): download a local GGUF model (<code>Qwen3.5-9B</code>, <code>Ministral-3-8B-Instruct-2512</code>, <code>Qwen2.5-7B-Instruct</code> or a custom one), or select <strong>OpenRouter</strong>, <strong>OpenCode Zen</strong> or <strong>Other OpenAI-compatible</strong> in the <strong>AI engine</strong> section and paste your API key.
+                                    <p style="font-size: 0.8rem; font-style: italic; color: #64748b; margin-top: 0.25rem;">Note: the built-in GGUF files are about 5–7 GB. Cloud providers receive the prompt and mission context; the API key stays in the browser session and is never written to disk. Routing, weather and map data still need network access.</p>
                                 </li>
                                 <li style="margin-bottom: 0;">
                                     <strong>Use the GUI:</strong> Once the download is complete, enter your parameters into the chat text area.

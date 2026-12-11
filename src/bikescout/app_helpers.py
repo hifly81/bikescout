@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from datetime import date, timedelta
@@ -1018,3 +1019,44 @@ def append_mission_summary(text: str) -> str:
     if not ctx:
         return text
     return f"{text}\n\n[{summarize_mission(ctx)}]"
+
+
+def parse_llm_json(raw: str) -> Any:
+    """Parse the first JSON object in an LLM response, ignoring extra text.
+
+    Local models usually return a clean object, but cloud providers sometimes
+    append a closing sentence, a Markdown fence or a second JSON object. A
+    plain ``json.loads`` rejects those with ``Extra data``, so fall back to
+    decoding the first complete object found in the response.
+
+    Raises:
+        json.JSONDecodeError: When no JSON object can be decoded.
+    """
+    text = (raw or "").strip()
+    if not text:
+        raise json.JSONDecodeError("Empty LLM response", text, 0)
+
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+
+    fenced = re.search(r"```(?:json)?\s*(.*?)```", text, re.DOTALL | re.IGNORECASE)
+    if fenced:
+        try:
+            return json.loads(fenced.group(1).strip())
+        except json.JSONDecodeError:
+            pass
+
+    decoder = json.JSONDecoder()
+    for index, char in enumerate(text):
+        if char != "{":
+            continue
+        try:
+            value, _ = decoder.raw_decode(text[index:])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict):
+            return value
+
+    raise json.JSONDecodeError("No JSON object found in the LLM response", text, 0)

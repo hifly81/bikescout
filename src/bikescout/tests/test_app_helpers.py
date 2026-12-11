@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from bikescout.app_helpers import (
@@ -34,6 +36,7 @@ from bikescout.app_helpers import (
     normalize_bike_type,
     normalize_weather_window,
     normalize_tire_size,
+    parse_llm_json,
     resolve_location_query,
     resolve_profile,
     resolve_route_mode,
@@ -596,3 +599,39 @@ class TestSummarizeMission:
             "bike_type": "gravel",
         }
         assert summarize_mission(ctx) == "Como · 45 km · gravel"
+
+
+class TestParseLlmJson:
+    def test_parses_a_clean_object(self):
+        assert parse_llm_json('{"briefing": "ok", "can_execute": false}') == {
+            "briefing": "ok",
+            "can_execute": False,
+        }
+
+    def test_ignores_trailing_text_after_the_object(self):
+        raw = '{"briefing": "ok", "can_execute": false}\n\nLet me know if you need anything else.'
+        assert parse_llm_json(raw)["briefing"] == "ok"
+
+    def test_ignores_a_second_trailing_object(self):
+        raw = '{"briefing": "first"}\n{"briefing": "second"}'
+        assert parse_llm_json(raw) == {"briefing": "first"}
+
+    def test_strips_a_markdown_fence(self):
+        raw = '```json\n{"briefing": "fenced"}\n```'
+        assert parse_llm_json(raw) == {"briefing": "fenced"}
+
+    def test_finds_the_object_after_a_preamble(self):
+        raw = 'Here is the plan:\n{"briefing": "ready"}\nHave a good ride.'
+        assert parse_llm_json(raw) == {"briefing": "ready"}
+
+    def test_keeps_braces_inside_strings(self):
+        raw = '{"briefing": "Use {weather} and } carefully"} trailing'
+        assert parse_llm_json(raw)["briefing"] == "Use {weather} and } carefully"
+
+    def test_raises_when_no_object_is_present(self):
+        with pytest.raises(json.JSONDecodeError, match="No JSON object"):
+            parse_llm_json("I cannot help with that request.")
+
+    def test_raises_on_empty_response(self):
+        with pytest.raises(json.JSONDecodeError, match="Empty LLM response"):
+            parse_llm_json("   ")

@@ -52,6 +52,7 @@ from bikescout.app_helpers import (
     normalize_tire_size,
     normalize_weather_window,
     parse_analysis_date_or_error,
+    parse_llm_json,
     resolve_location_query,
     resolve_profile,
     resolve_route_mode,
@@ -749,13 +750,7 @@ def process_local_mcp_request(
         if progress_bar is None:
             progress_bar = st.progress(0, text="Executing analysis...")
         try:
-            clean_json_str = raw_llm_json.strip()
-            if clean_json_str.startswith("```json"):
-                clean_json_str = clean_json_str[7:-3].strip()
-            elif clean_json_str.startswith("```"):
-                clean_json_str = clean_json_str[3:-3].strip()
-
-            data = json.loads(clean_json_str)
+            data = parse_llm_json(raw_llm_json)
             briefing_text = data.get("briefing", "Analysis complete.")
             can_execute = data.get("can_execute", False)
             tool_data = data.get("tool") or {}

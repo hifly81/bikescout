@@ -898,6 +898,51 @@ class TestPlanFlow:
         assert at.session_state["mission_context"]["weather_window_start_hour"] == 8
         assert at.session_state["mission_context"]["weather_window_end_hour"] == 12
 
+    def test_chat_planner_tolerates_trailing_text_after_json(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ORS_API_KEY", "test-key")
+        fake_geo = SimpleNamespace(status="Success", lat=45.51, lon=11.90, display_name="Trento")
+        monkeypatch.setattr(
+            "bikescout.mcp_server.geocode_location",
+            lambda location_name, language="en": fake_geo,
+        )
+        scout_calls = []
+        monkeypatch.setattr(
+            "bikescout.mcp_server.trail_scout_simple",
+            lambda **kwargs: (scout_calls.append(kwargs), FAKE_MISSION_RESULT)[1],
+        )
+        model_path = tmp_path / "fake.gguf"
+        model_path.write_bytes(b"")
+        monkeypatch.setattr("bikescout.app_llm.get_local_model_path", lambda name: str(model_path))
+        monkeypatch.setattr("bikescout.app_llm.load_llm", lambda *args, **kwargs: object())
+        payload = json.dumps(
+            {
+                "briefing": "Remote planner ready.",
+                "can_execute": True,
+                "tool": {
+                    "name": "trail_scout_simple",
+                    "args": {
+                        "location_name": "Trento",
+                        "bike_type": "mtb",
+                        "tire_size": "29",
+                    },
+                },
+            }
+        )
+        monkeypatch.setattr(
+            "bikescout.app_llm.generate_tactical_response",
+            lambda *args, **kwargs: f"{payload}\n\nLet me know if you need anything else.",
+        )
+
+        at = _new_app()
+        at.session_state["workspace_tab_selector"] = "Chat Planner"
+        at.session_state["pending_chat_prompt"] = "30 km MTB loop near Trento"
+        at.run()
+
+        assert not at.exception
+        assert scout_calls
+        assert at.session_state["mission_context"]["location_name"] == "Trento"
+
     def test_chat_planner_applies_learned_rider_knowledge(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         monkeypatch.setenv("ORS_API_KEY", "test-key")

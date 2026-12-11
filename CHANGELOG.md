@@ -11,6 +11,7 @@
 * feat(gonogo): apply local mud ground truth to Go/No-Go verdicts
 * feat(mcp): apply the same local mud ground truth inside MCP tools
 * feat(planner): add cloud LLM providers (OpenRouter, OpenCode Zen, custom OpenAI-compatible)
+* fix(planner): tolerate extra text after the JSON object returned by cloud models
 * fix(planner): keep the town when a chat prompt names a venue
 
 ## [1.9.1]

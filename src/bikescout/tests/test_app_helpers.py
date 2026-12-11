@@ -126,6 +126,24 @@ class TestExtractLocationHint:
     def test_returns_none_for_too_short_hint(self):
         assert extract_location_hint("in a") is None
 
+    def test_extracts_italian_locality_after_a_venue(self):
+        assert (
+            extract_location_hint(
+                "Vorrei una ride partendo dal ristorante La Foresta a Rocca di papa"
+            )
+            == "Rocca di papa"
+        )
+
+    def test_drops_italian_request_clause_after_location(self):
+        assert extract_location_hint("Giro a Finale Ligure con salite") == "Finale Ligure"
+
+    def test_does_not_treat_lowercase_a_clause_as_location(self):
+        assert extract_location_hint("add a climb to my loop") is None
+        assert extract_location_hint("plan a 40 km ride") is None
+
+    def test_keeps_street_numbers_in_address_hints(self):
+        assert extract_location_hint("parto da Via Roma 10, Trento") == "Via Roma 10, Trento"
+
 
 class TestResolveLocationQuery:
     def test_prefers_full_text_hint_over_truncated_llm_argument(self, monkeypatch):
@@ -163,6 +181,51 @@ class TestResolveLocationQuery:
         )
         assert resolve_location_query({}, "ride near Queenstown, New Zealand") == (
             "Queenstown, New Zealand"
+        )
+
+    def test_merges_venue_argument_with_locality_from_text(self, monkeypatch):
+        monkeypatch.setattr(
+            "bikescout.app_helpers.st.session_state",
+            {"last_location_query": None, "mission_context": {}},
+        )
+        args = {"location_name": "La Foresta Restaurant"}
+        assert (
+            resolve_location_query(
+                args,
+                "Vorrei una ride partendo dal ristorante La Foresta a Rocca di papa",
+            )
+            == "La Foresta Restaurant, Rocca di papa"
+        )
+
+    def test_merges_truncated_venue_with_locality_from_text(self, monkeypatch):
+        monkeypatch.setattr(
+            "bikescout.app_helpers.st.session_state",
+            {"last_location_query": None, "mission_context": {}},
+        )
+        args = {"location_name": "La Foresta"}
+        assert (
+            resolve_location_query(
+                args,
+                "Vorrei una ride partendo dal ristorante La Foresta a Rocca di papa",
+            )
+            == "La Foresta, Rocca di papa"
+        )
+
+    def test_new_text_location_wins_when_argument_is_not_in_prompt(self, monkeypatch):
+        monkeypatch.setattr(
+            "bikescout.app_helpers.st.session_state",
+            {"last_location_query": None, "mission_context": {}},
+        )
+        args = {"location_name": "Rocca di Papa"}
+        assert resolve_location_query(args, "spostiamo la partenza a Trento") == "Trento"
+
+    def test_point_to_point_uses_start_and_ignores_destination_hint(self, monkeypatch):
+        monkeypatch.setattr(
+            "bikescout.app_helpers.st.session_state",
+            {"last_location_query": None, "mission_context": {}},
+        )
+        assert resolve_location_query({"location_name": "Torino"}, "da Torino a Cuneo") == (
+            "Torino"
         )
 
 

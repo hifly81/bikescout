@@ -972,6 +972,54 @@ class TestPlanFlow:
         assert scout_calls[0]["weather_window_start_hour"] == 7
         assert scout_calls[0]["weather_window_end_hour"] == 10
 
+    def test_chat_planner_merges_venue_with_town_for_geocoding(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ORS_API_KEY", "test-key")
+        geo_queries: list[str] = []
+
+        def fake_geocode(location_name, language="en"):
+            geo_queries.append(location_name)
+            return SimpleNamespace(
+                status="Success", lat=41.74, lon=12.70, display_name="Rocca di Papa"
+            )
+
+        monkeypatch.setattr("bikescout.mcp_server.geocode_location", fake_geocode)
+        monkeypatch.setattr(
+            "bikescout.mcp_server.trail_scout_simple", lambda **kwargs: FAKE_MISSION_RESULT
+        )
+        model_path = tmp_path / "fake.gguf"
+        model_path.write_bytes(b"")
+        monkeypatch.setattr("bikescout.app_llm.get_local_model_path", lambda name: str(model_path))
+        monkeypatch.setattr("bikescout.app_llm.load_llm", lambda *args, **kwargs: object())
+        monkeypatch.setattr(
+            "bikescout.app_llm.generate_tactical_response",
+            lambda *args, **kwargs: json.dumps(
+                {
+                    "briefing": "Venue mission.",
+                    "can_execute": True,
+                    "tool": {
+                        "name": "trail_scout_simple",
+                        "args": {
+                            "location_name": "La Foresta Restaurant",
+                            "bike_type": "mtb",
+                            "tire_size": "29",
+                        },
+                    },
+                }
+            ),
+        )
+
+        at = _new_app()
+        at.session_state["workspace_tab_selector"] = "Chat Planner"
+        at.session_state["pending_chat_prompt"] = (
+            "Vorrei una ride partendo dal ristorante La Foresta a Rocca di papa"
+        )
+        at.run()
+
+        assert not at.exception
+        assert geo_queries
+        assert geo_queries[0] == "La Foresta Restaurant, Rocca di papa"
+
     def test_chat_planner_trace_records_raw_args_and_decision(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         monkeypatch.setenv("ORS_API_KEY", "test-key")

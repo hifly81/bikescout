@@ -158,6 +158,7 @@ class TestGenerateTacticalResponse:
         assert "very hard/extreme=5" in system
         assert "explicitly requested include_* flag" in system
         assert "mostly MTB singletrack" in system
+        assert "Never translate proper names" in system
 
     def test_user_messages_reach_the_llm(self):
         llm = StubLlama("{}")

@@ -460,6 +460,8 @@ Return ONLY valid JSON matching the schema.
 Set can_execute=true only when the user clearly wants a cycling route or route-related analysis.
 When can_execute=true, use tool trail_scout_simple.
 Always preserve location context for follow-up requests.
+Set location_name to the full place the user named: venue, town, region or country.
+Never translate proper names and never drop the town or country the user gave.
 Always preserve routing preference context for follow-up requests unless the user changes it.
 Distance must be in kilometers.
 Complexity range is 1..5, default 3.

@@ -82,18 +82,6 @@ Ask in natural language; BikeScout resolves coordinates, routes, analyzes and re
 
 The briefing includes route geometry, surface breakdown, elevation and climbs, weather and mud risk, a Go/No-Go verdict, mechanical setup, nutrition, POIs and export links.
 
-## MCP tools
-
-| Tool | What it does |
-| :--- | :--- |
-| `geocode_location` | Resolve a place name to coordinates. |
-| `trail_scout` | Full mission with typed rider, bike and mission profiles. |
-| `trail_scout_simple` | Unified orchestrator for scalar intents; the recommended entry point for agents. |
-| `check_trail_weather` | Short-term tactical forecast for a location. |
-| `ride_window_planner` | Best ride window for a duration, surface and date. |
-| `hydration_scout` | Hydration and electrolyte plan. |
-| `analyze_gpx_track` | Imported track and race audit. |
-
 
 ## Demo
 
@@ -126,13 +114,6 @@ BikeScout handles multi-step requests. It combines real-time data with cycling-s
 ### Post-ride analysis and terrain truth
 * *"Analyze my ride from 2026-04-12. Compare my average speed with the mud risk at that time and tell me whether the terrain conditions explain the slow pace."*
 
-### Local accounts and Ride Log
-
-The Streamlit planner uses a local account stored only on your machine. Passwords are salted PBKDF2-HMAC-SHA256 hashes; nothing is sent to a server. Creating the first account deletes rides saved before accounts existed, so a new account starts clean.
-
-Successful guided and chat missions are stored per account in `~/.bikescout/ride_log.sqlite`. Open the **Ride Log** tab to reopen a saved route, record post-ride feedback (route fit, effort, distance fit, terrain/weather, nutrition/hydration, battery use vs estimate on e-bikes, actual trail mud on off-road rides, a star rating and an optional note), export the snapshot as JSON, or delete it with confirmation. Chat Planner feedback is linked to the original Langfuse trace when tracing is enabled; feedback otherwise stays local.
-
-The **Rider knowledge** panel in the sidebar shows the explainable defaults learned from your feedback: preferred difficulty, distance tolerance, fitness level, climb sensitivity, sweat rate, weather/mud sensitivity, e-bike battery use and mud ground truth, each with its rationale and sample count. Values are learned account-wide and then refined per bike type and ride area once enough local feedback exists; climb-heavy rides (about 20 m of ascent per kilometre or more) carry extra weight when you rated them too hard or too long. Mud ground truth is keyed by area and soil: when your own rides were wetter than forecast there, later plans lower the effective mud thresholds by one severity category for that area and soil, raise mud/traction/damage risk by one bounded step, cap confidence at low and add a conservative warning. The Go/No-Go planner raises the mud index to the same next-category floor and recomputes its score and verdict with the published cut-offs. The global TAEL coefficients and configured thresholds are unchanged, and explicit requests still win. The chat planner applies the learned difficulty, distance tolerance and fitness level to fresh missions, and passes the rest to the model as guarded defaults. Battery guidance only appears for e-bike missions. Guided-form values and any explicit request always win. Each learned value can be switched on or off on its own, and you can pause calibration or reset what was learned without deleting your rides. No model weights are trained.
 
 ## How BikeScout compares
 

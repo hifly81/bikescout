@@ -26,7 +26,7 @@ from astral import LocationInfo
 from astral.sun import sun
 from timezonefinder import TimezoneFinder
 
-from bikescout.tools.mud import get_mud_risk_analysis
+from bikescout.tools.mud import MudAnalysisConfig, get_mud_risk_analysis
 from bikescout.tools.weather import get_weather_forecast
 
 
@@ -45,6 +45,136 @@ class GoNoGoConfig:
     mud_penalty_factor: float = 0.6
     verdict_go: float = 75.0
     verdict_caution: float = 40.0
+
+
+def _parse_mm(value: Any) -> float | None:
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        token = value.strip().lower().removesuffix("mm").strip()
+        try:
+            return float(token)
+        except ValueError:
+            return None
+    return None
+
+
+def _parse_score(value: Any) -> float | None:
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        token = value.split("/", 1)[0].strip()
+        try:
+            return float(token)
+        except ValueError:
+            return None
+    return None
+
+
+def _next_category_floor(mm: float, thresholds: tuple[float, float, float]) -> float:
+    """Return the lower bound of the next TAEL severity category."""
+    low, medium, high = thresholds
+    if mm < low:
+        return low
+    if mm < medium:
+        return medium
+    if mm < high:
+        return high
+    return mm
+
+
+def apply_ground_truth_bias(
+    result: dict[str, Any],
+    *,
+    wetter: bool,
+    rationale: str | None = None,
+    config: GoNoGoConfig | None = None,
+    mud_config: MudAnalysisConfig | None = None,
+) -> bool:
+    """Make a Go/No-Go report more conservative when local ground truth is wetter.
+
+    This mirrors the TAEL analysis adjustment: the reported mud index is raised
+    to the lower bound of the next severity category (equivalent to shifting the
+    effective thresholds one category down), the score is re-penalised with the
+    configured mud factor, and the verdict is recomputed from the published
+    cut-offs. Raw values and the previous verdict are kept for provenance, and a
+    second call on the same report is a no-op.
+    """
+    if not wetter:
+        return False
+    metadata_value = result.get("metadata")
+    if isinstance(metadata_value, dict):
+        if metadata_value.get("ground_truth_bias") == "wetter_than_forecast":
+            return False
+        if str(metadata_value.get("surface_type") or "").casefold() == "asphalt":
+            return False
+    planner = result.get("planner_report")
+    if not isinstance(planner, dict):
+        return False
+    raw_mud = _parse_mm(planner.get("mud_risk_impact"))
+    if raw_mud is None:
+        return False
+
+    cfg = config or GoNoGoConfig()
+    mud_cfg = mud_config or MudAnalysisConfig()
+    thresholds = (
+        mud_cfg.threshold_low_max_mm,
+        mud_cfg.threshold_medium_max_mm,
+        mud_cfg.threshold_high_max_mm,
+    )
+    adjusted_mud = _next_category_floor(raw_mud, thresholds)
+    changed = False
+    baselines: dict[str, Any] = {}
+
+    if adjusted_mud != raw_mud:
+        planner["mud_risk_impact_baseline"] = f"{raw_mud:.2f}mm"
+        planner["mud_risk_impact"] = f"{adjusted_mud:.2f}mm"
+        baselines["mud_risk_impact_baseline"] = f"{raw_mud:.2f}mm"
+        changed = True
+
+    raw_score = _parse_score(planner.get("confidence_score"))
+    if raw_score is not None and adjusted_mud != raw_mud:
+        penalty = (adjusted_mud - raw_mud) * cfg.mud_penalty_factor
+        adjusted_score = max(0.0, raw_score - penalty)
+        planner["confidence_score_baseline"] = planner.get("confidence_score")
+        baselines["confidence_score_baseline"] = planner.get("confidence_score")
+        planner["confidence_score"] = f"{adjusted_score:.1f}/100"
+        if adjusted_score > cfg.verdict_go:
+            verdict, color = "GO", "GREEN"
+        elif adjusted_score > cfg.verdict_caution:
+            verdict, color = "CAUTION", "YELLOW"
+        else:
+            verdict, color = "NO-GO", "RED"
+        if verdict != planner.get("verdict"):
+            planner["verdict_baseline"] = planner.get("verdict")
+            baselines["verdict_baseline"] = planner.get("verdict")
+            planner["verdict"] = verdict
+        planner["tactical_color"] = color
+        changed = True
+
+    briefing = planner.get("environmental_briefing")
+    if isinstance(briefing, dict):
+        if adjusted_mud != raw_mud:
+            briefing["mud_score_mm"] = round(adjusted_mud, 2)
+        message = str(briefing.get("message") or "").strip()
+        note = (
+            "Local ground-truth rides in this area/soil were wetter than forecast; "
+            "mud severity was raised one category and the verdict recomputed conservatively."
+        )
+        if note not in message:
+            briefing["message"] = f"{message} {note}".strip()
+
+    metadata = result.setdefault("metadata", {})
+    if isinstance(metadata, dict):
+        previous_confidence = metadata.get("mud_model_confidence")
+        metadata.update(baselines)
+        metadata["mud_model_confidence"] = "low"
+        metadata["ground_truth_bias"] = "wetter_than_forecast"
+        metadata["ground_truth_threshold_shift"] = "one_category_lower"
+        if rationale:
+            metadata["ground_truth_rationale"] = rationale
+        changed = changed or previous_confidence != "low"
+    return changed
 
 
 def get_solar_visibility(lat: float, lon: float, target_date: date) -> tuple[float, float]:

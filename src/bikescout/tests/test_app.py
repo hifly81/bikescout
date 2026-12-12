@@ -23,12 +23,26 @@ from contextlib import contextmanager
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from streamlit.testing.v1 import AppTest
 
 import bikescout.mcp_server as mcp_server
-from bikescout import ride_log
+from bikescout import auth, ride_log, user_knowledge
+
+TEST_USERNAME = "tester"
+TEST_PASSWORD = "password123"
+
+
+def _new_app() -> AppTest:
+    """Return an AppTest instance already signed in with a local test account."""
+    user = auth.authenticate(TEST_USERNAME, TEST_PASSWORD)
+    if user is None:
+        user = auth.create_user(TEST_USERNAME, TEST_PASSWORD)
+    at = AppTest.from_file(str(APP_PATH))
+    at.session_state["auth_user"] = user
+    return at
 
 
 class SpyTrace:
@@ -75,16 +89,151 @@ class TestAppScript:
         # CWD without it makes the app skip loading the local LLM, keeping the
         # AppTest run fast and offline.
         monkeypatch.chdir(tmp_path)
-        return AppTest.from_file(str(APP_PATH)).run()
+        return _new_app().run()
 
     def test_app_renders_plan_tab_by_default(self, app_test):
         assert not app_test.exception
         assert app_test.radio(key="workspace_tab_selector").value == "Plan a Ride"
         assert any("Guided ride planning" in m.value for m in app_test.markdown)
 
+    def test_requires_sign_in_before_workspace(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        at = AppTest.from_file(str(APP_PATH)).run()
+
+        assert not at.exception
+        assert any(tab.label == "Sign in" for tab in at.tabs)
+        assert not at.radio
+
+    def test_sign_in_unlocks_workspace(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        auth.create_user("rider", "password123")
+
+        at = AppTest.from_file(str(APP_PATH)).run()
+        at.text_input(key="auth_sign_in_username").set_value("rider")
+        at.text_input(key="auth_sign_in_password").set_value("password123")
+        next(b for b in at.form_submit_button if b.label == "Sign in").click().run()
+
+        assert not at.exception
+        assert at.session_state["auth_user"]["username"] == "rider"
+        assert at.radio(key="workspace_tab_selector").value == "Plan a Ride"
+
+    def test_create_account_unlocks_workspace(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        at = AppTest.from_file(str(APP_PATH)).run()
+
+        at.text_input(key="auth_create_username").set_value("newrider")
+        at.text_input(key="auth_create_password").set_value("password123")
+        at.text_input(key="auth_create_confirm").set_value("password123")
+        next(b for b in at.form_submit_button if b.label == "Create account").click().run()
+
+        assert not at.exception
+        assert at.session_state["auth_user"]["username"] == "newrider"
+        assert at.radio(key="workspace_tab_selector").value == "Plan a Ride"
+
+    def test_sign_out_returns_to_auth_screen(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        at = _new_app().run()
+
+        at.button(key="auth_sign_out").click().run()
+
+        assert not at.exception
+        assert at.session_state["auth_user"] is None
+        assert any(tab.label == "Sign in" for tab in at.tabs)
+        assert not at.radio
+
+    def test_rider_knowledge_panel_shows_learned_values(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        at = _new_app()
+        user_id = int(at.session_state["auth_user"]["id"])
+        for distance_fit in ("right", "too_long"):
+            ride_id = ride_log.save_ride(
+                user_id=user_id,
+                prompt="Knowledge ride",
+                briefing="Briefing",
+                result={"status": "Success", "info": {"distance_km": 30.0}},
+            )
+            ride_log.save_feedback(
+                ride_id,
+                user_id=user_id,
+                route_fit="matched",
+                conditions="as_forecast",
+                fueling="right",
+                distance_fit=distance_fit,
+                rating=4,
+            )
+
+        at.run()
+
+        assert not at.exception
+        assert any("Distance tolerance" in m.value for m in at.markdown)
+        assert any("1 of 2 recent rides matched" in c.value for c in at.caption)
+
+    def test_rider_knowledge_panel_switches_single_value_off(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        at = _new_app()
+        user_id = int(at.session_state["auth_user"]["id"])
+        for distance_fit in ("right", "too_long"):
+            ride_id = ride_log.save_ride(
+                user_id=user_id,
+                prompt="Knowledge ride",
+                briefing="Briefing",
+                result={"status": "Success", "info": {"distance_km": 30.0}},
+            )
+            ride_log.save_feedback(
+                ride_id,
+                user_id=user_id,
+                route_fit="matched",
+                conditions="as_forecast",
+                fueling="right",
+                distance_fit=distance_fit,
+                rating=4,
+            )
+
+        at.run()
+        toggle_key = f"knowledge_key_toggle_{user_id}_distance_flex_percent"
+        assert at.toggle(key=toggle_key).value is True
+
+        at.toggle(key=toggle_key).set_value(False).run()
+
+        assert not at.exception
+        stored = auth.get_user(user_id)
+        assert stored is not None
+        assert stored["knowledge_disabled_keys"] == ["distance_flex_percent"]
+        knowledge = user_knowledge.compute_user_knowledge(user_id)
+        assert knowledge.key_enabled("distance_flex_percent") is False
+        assert knowledge.active_value("distance_flex_percent") is None
+        assert knowledge.value("distance_flex_percent") == 10
+
+    def test_rider_knowledge_reset_clears_learned_values(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        at = _new_app()
+        user_id = int(at.session_state["auth_user"]["id"])
+        for _ in range(2):
+            ride_id = ride_log.save_ride(
+                user_id=user_id,
+                prompt="Knowledge ride",
+                briefing="Briefing",
+                result={"status": "Success", "info": {"distance_km": 30.0}},
+            )
+            ride_log.save_feedback(
+                ride_id,
+                user_id=user_id,
+                route_fit="matched",
+                conditions="as_forecast",
+                fueling="right",
+                distance_fit="too_long",
+                rating=4,
+            )
+
+        at.run()
+        at.button(key=f"knowledge_reset_{user_id}").click().run()
+
+        assert not at.exception
+        assert any("Add post-ride feedback" in i.value for i in at.info)
+
     def test_chat_planner_tab_shows_empty_state(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
-        at = AppTest.from_file(str(APP_PATH))
+        at = _new_app()
         at.session_state["workspace_tab_selector"] = "Chat Planner"
         at.run()
         assert not at.exception
@@ -93,7 +242,7 @@ class TestAppScript:
 
     def test_gpx_tab_renders(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
-        at = AppTest.from_file(str(APP_PATH))
+        at = _new_app()
         at.session_state["workspace_tab_selector"] = "GPX Audit"
         at.run()
         assert not at.exception
@@ -101,7 +250,7 @@ class TestAppScript:
 
     def test_ride_log_tab_shows_empty_state(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
-        at = AppTest.from_file(str(APP_PATH))
+        at = _new_app()
         at.session_state["workspace_tab_selector"] = "Ride Log"
         at.run()
         assert not at.exception
@@ -110,6 +259,7 @@ class TestAppScript:
     def test_ride_log_tab_renders_saved_ride_and_feedback_form(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         ride_id = ride_log.save_ride(
+            user_id=1,
             prompt="30 km MTB loop near Trento",
             briefing="Mission briefing",
             result={
@@ -129,7 +279,7 @@ class TestAppScript:
             trace_id="trace-ride",
         )
 
-        at = AppTest.from_file(str(APP_PATH))
+        at = _new_app()
         at.session_state["workspace_tab_selector"] = "Ride Log"
         at.run()
 
@@ -139,9 +289,13 @@ class TestAppScript:
         assert selected_label.startswith(f"#{ride_id}")
         assert any("Trento" in m.value for m in at.markdown)
         assert at.segmented_control(key=f"ride_feedback_route_fit_{ride_id}")
+        assert at.segmented_control(key=f"ride_feedback_effort_{ride_id}")
+        assert at.segmented_control(key=f"ride_feedback_distance_{ride_id}")
         assert at.feedback(key=f"ride_feedback_rating_{ride_id}")
 
         at.segmented_control(key=f"ride_feedback_route_fit_{ride_id}").set_value("matched")
+        at.segmented_control(key=f"ride_feedback_effort_{ride_id}").set_value("right")
+        at.segmented_control(key=f"ride_feedback_distance_{ride_id}").set_value("right")
         at.segmented_control(key=f"ride_feedback_conditions_{ride_id}").set_value("as_forecast")
         at.segmented_control(key=f"ride_feedback_fueling_{ride_id}").set_value("right")
         at.feedback(key=f"ride_feedback_rating_{ride_id}").set_value(4)
@@ -149,19 +303,108 @@ class TestAppScript:
         at.form_submit_button[0].click().run()
 
         assert not at.exception
-        feedback = ride_log.get_feedback(ride_id)
+        feedback = ride_log.get_feedback(ride_id, user_id=1)
         assert feedback is not None
         assert feedback["verdict_accuracy"] == pytest.approx(1.0)
         assert feedback["rating"] == 5
         assert feedback["note"] == "Great ride."
+        assert feedback["effort"] == "right"
+        assert feedback["distance_fit"] == "right"
         assert feedback["scores_synced"] == 0
         assert any("Feedback saved locally" in message.value for message in at.success)
+
+    def test_ride_log_battery_feedback_for_e_bike(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        ride_id = ride_log.save_ride(
+            user_id=1,
+            prompt="30 km e-MTB loop near Trento",
+            briefing="Mission briefing",
+            result={"status": "Success", "info": {"distance_km": 30.0}},
+            location_name="Trento",
+            bike_type="e-mtb",
+        )
+
+        at = _new_app()
+        at.session_state["workspace_tab_selector"] = "Ride Log"
+        at.run()
+
+        assert not at.exception
+        assert at.segmented_control(key=f"ride_feedback_battery_{ride_id}")
+
+        at.segmented_control(key=f"ride_feedback_route_fit_{ride_id}").set_value("matched")
+        at.segmented_control(key=f"ride_feedback_effort_{ride_id}").set_value("right")
+        at.segmented_control(key=f"ride_feedback_distance_{ride_id}").set_value("right")
+        at.segmented_control(key=f"ride_feedback_conditions_{ride_id}").set_value("as_forecast")
+        at.segmented_control(key=f"ride_feedback_fueling_{ride_id}").set_value("right")
+        at.segmented_control(key=f"ride_feedback_battery_{ride_id}").set_value("more")
+        at.feedback(key=f"ride_feedback_rating_{ride_id}").set_value(4)
+        at.form_submit_button[0].click().run()
+
+        assert not at.exception
+        feedback = ride_log.get_feedback(ride_id, user_id=1)
+        assert feedback is not None
+        assert feedback["battery_fit"] == "more"
+
+    def test_ride_log_mud_actual_feedback_for_mtb(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        ride_id = ride_log.save_ride(
+            user_id=1,
+            prompt="30 km MTB loop near Finale",
+            briefing="Mission briefing",
+            result={"status": "Success", "info": {"distance_km": 30.0}},
+            location_name="Finale Ligure",
+            bike_type="mtb",
+        )
+
+        at = _new_app()
+        at.session_state["workspace_tab_selector"] = "Ride Log"
+        at.run()
+
+        assert not at.exception
+        assert at.segmented_control(key=f"ride_feedback_mud_actual_{ride_id}")
+
+        at.segmented_control(key=f"ride_feedback_route_fit_{ride_id}").set_value("matched")
+        at.segmented_control(key=f"ride_feedback_effort_{ride_id}").set_value("right")
+        at.segmented_control(key=f"ride_feedback_distance_{ride_id}").set_value("right")
+        at.segmented_control(key=f"ride_feedback_conditions_{ride_id}").set_value("off")
+        at.segmented_control(key=f"ride_feedback_fueling_{ride_id}").set_value("right")
+        at.segmented_control(key=f"ride_feedback_mud_actual_{ride_id}").set_value("very_muddy")
+        at.feedback(key=f"ride_feedback_rating_{ride_id}").set_value(3)
+        at.form_submit_button[0].click().run()
+
+        assert not at.exception
+        feedback = ride_log.get_feedback(ride_id, user_id=1)
+        assert feedback is not None
+        assert feedback["mud_actual"] == "very_muddy"
+
+    def test_ride_log_tab_deletes_selected_ride(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        ride_id = ride_log.save_ride(
+            user_id=1,
+            prompt="30 km MTB loop near Trento",
+            briefing="Mission briefing",
+            result={"status": "Success", "info": {"distance_km": 30.0}},
+            location_name="Trento",
+            bike_type="mtb",
+        )
+
+        at = _new_app()
+        at.session_state["workspace_tab_selector"] = "Ride Log"
+        at.run()
+
+        assert not at.exception
+        at.button(key=f"ride_log_delete_{ride_id}").click().run()
+
+        assert not at.exception
+        assert ride_log.get_ride(ride_id, user_id=1) is None
+        assert any("No planned rides yet" in m.value for m in at.markdown)
+        assert any("Ride deleted" in message.value for message in at.success)
 
     def test_missing_ors_key_disables_chat_and_actions(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         monkeypatch.delenv("ORS_API_KEY", raising=False)
         monkeypatch.setattr(mcp_server, "ORS_API_KEY", None)
-        at = AppTest.from_file(str(APP_PATH)).run()
+        at = _new_app().run()
 
         assert not at.exception
         assert any("OpenRouteService key is not set" in w.value for w in at.warning)
@@ -184,7 +427,7 @@ class TestAppScript:
     def test_ors_key_enables_chat_and_actions(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         monkeypatch.setenv("ORS_API_KEY", "test-key")
-        at = AppTest.from_file(str(APP_PATH)).run()
+        at = _new_app().run()
 
         assert not at.exception
         assert not at.form_submit_button[0].disabled
@@ -204,7 +447,7 @@ class TestAppScript:
         monkeypatch.chdir(tmp_path)
         monkeypatch.delenv("ORS_API_KEY", raising=False)
         monkeypatch.setattr(mcp_server, "ORS_API_KEY", None)
-        at = AppTest.from_file(str(APP_PATH)).run()
+        at = _new_app().run()
         assert at.form_submit_button[0].disabled
 
         at.sidebar.text_input[0].set_value("sidebar-key").run()
@@ -218,6 +461,85 @@ class TestAppScript:
         assert mcp_server.ORS_API_KEY is None
         assert os.getenv("ORS_API_KEY") is None
         assert at.form_submit_button[0].disabled
+
+    def test_sidebar_offers_remote_ai_engine_selection(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ORS_API_KEY", "test-key")
+
+        at = _new_app()
+        at.session_state["llm_engine"] = "OpenRouter"
+        at.run()
+
+        assert not at.exception
+        labels = [item.label for item in at.sidebar.text_input]
+        assert "OpenRouter API key" in labels
+        assert "Model ID" in labels
+        assert any("never written to disk" in item.value for item in at.sidebar.caption)
+
+    def test_chat_planner_uses_the_selected_remote_model(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ORS_API_KEY", "test-key")
+
+        captured: dict[str, Any] = {}
+
+        def fake_load_remote(selection):
+            captured["selection"] = selection
+            return "fake-remote-model"
+
+        monkeypatch.setattr("bikescout.app_llm.load_remote_llm", fake_load_remote)
+        monkeypatch.setattr(
+            "bikescout.app_llm.generate_tactical_response",
+            lambda *args, **kwargs: json.dumps(
+                {"briefing": "Remote ready.", "can_execute": False, "tool": None}
+            ),
+        )
+
+        at = _new_app()
+        at.session_state["llm_engine"] = "OpenRouter"
+        at.session_state["remote_api_key_openrouter"] = "sk-test"
+        at.session_state["remote_model_text_openrouter"] = "openai/gpt-5.4-mini"
+        at.session_state["workspace_tab_selector"] = "Chat Planner"
+        at.session_state["pending_chat_prompt"] = "45 km MTB loop near Trento"
+        at.run()
+
+        assert not at.exception
+        selection = captured["selection"]
+        assert selection.is_remote
+        assert selection.provider == "openrouter"
+        assert selection.api_key == "sk-test"
+        assert selection.model_id == "openai/gpt-5.4-mini"
+        assert at.session_state["messages"][-1]["content"] == "Remote ready."
+
+    def test_openrouter_free_only_defaults_to_free_router(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ORS_API_KEY", "test-key")
+
+        at = _new_app()
+        at.session_state["llm_engine"] = "OpenRouter"
+        at.session_state["remote_free_only_openrouter"] = True
+        at.session_state["remote_model_text_openrouter"] = "openai/gpt-5.4-mini"
+        at.run()
+
+        assert not at.exception
+        assert at.session_state["remote_model_text_openrouter"] == "openrouter/free"
+
+    def test_openrouter_free_only_filters_loaded_models(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ORS_API_KEY", "test-key")
+
+        at = _new_app()
+        at.session_state["llm_engine"] = "OpenRouter"
+        at.session_state["remote_free_only_openrouter"] = True
+        at.session_state["remote_models_openrouter"] = [
+            "openai/gpt-5.4-mini",
+            "deepseek/deepseek-r1:free",
+            "openrouter/free",
+        ]
+        at.session_state["remote_model_choice_openrouter"] = "openai/gpt-5.4-mini"
+        at.run()
+
+        assert not at.exception
+        assert at.session_state["remote_model_choice_openrouter"] == "openrouter/free"
 
     def test_gpx_audit_shows_weather_and_model_provenance(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
@@ -261,7 +583,7 @@ class TestAppScript:
         }
         monkeypatch.setattr("bikescout.mcp_server.analyze_gpx_track", lambda **kwargs: result)
 
-        at = AppTest.from_file(str(APP_PATH))
+        at = _new_app()
         at.session_state["workspace_tab_selector"] = "GPX Audit"
         at.run()
         assert not at.exception
@@ -285,7 +607,7 @@ class TestAppScript:
 
     def test_rider_profile_fields_absent_in_chat_tab(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
-        at = AppTest.from_file(str(APP_PATH))
+        at = _new_app()
         at.session_state["workspace_tab_selector"] = "Chat Planner"
         at.run()
 
@@ -295,7 +617,7 @@ class TestAppScript:
 
     def test_rider_profile_fields_edit_defaults(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
-        at = AppTest.from_file(str(APP_PATH))
+        at = _new_app()
         at.session_state["rider_profile_fitness_level"] = "pro"
         at.session_state["rider_profile_weight"] = 82.0
         at.run()
@@ -462,7 +784,7 @@ class TestPlanFlow:
 
         monkeypatch.setattr("bikescout.mcp_server.trail_scout_simple", fake_scout)
 
-        at = AppTest.from_file(str(APP_PATH)).run()
+        at = _new_app().run()
         assert not at.exception
 
         at.text_input(key="guided_start_location").set_value("Trento")
@@ -544,7 +866,7 @@ class TestPlanFlow:
             lambda **kwargs: scout_calls.append(kwargs),
         )
 
-        at = AppTest.from_file(str(APP_PATH)).run()
+        at = _new_app().run()
         at.number_input(key="guided_weather_window_start").set_value(15)
         at.number_input(key="guided_weather_window_end").set_value(9)
         at.text_input(key="guided_start_location").set_value("Trento")
@@ -593,7 +915,7 @@ class TestPlanFlow:
             ),
         )
 
-        at = AppTest.from_file(str(APP_PATH))
+        at = _new_app()
         at.session_state["workspace_tab_selector"] = "Chat Planner"
         at.session_state["pending_chat_prompt"] = (
             "30 km MTB loop near Trento, weather window 08:00-12:00"
@@ -606,6 +928,122 @@ class TestPlanFlow:
         assert scout_calls[0]["weather_window_end_hour"] == 12
         assert at.session_state["mission_context"]["weather_window_start_hour"] == 8
         assert at.session_state["mission_context"]["weather_window_end_hour"] == 12
+
+    def test_chat_planner_tolerates_trailing_text_after_json(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ORS_API_KEY", "test-key")
+        fake_geo = SimpleNamespace(status="Success", lat=45.51, lon=11.90, display_name="Trento")
+        monkeypatch.setattr(
+            "bikescout.mcp_server.geocode_location",
+            lambda location_name, language="en": fake_geo,
+        )
+        scout_calls = []
+        monkeypatch.setattr(
+            "bikescout.mcp_server.trail_scout_simple",
+            lambda **kwargs: (scout_calls.append(kwargs), FAKE_MISSION_RESULT)[1],
+        )
+        model_path = tmp_path / "fake.gguf"
+        model_path.write_bytes(b"")
+        monkeypatch.setattr("bikescout.app_llm.get_local_model_path", lambda name: str(model_path))
+        monkeypatch.setattr("bikescout.app_llm.load_llm", lambda *args, **kwargs: object())
+        payload = json.dumps(
+            {
+                "briefing": "Remote planner ready.",
+                "can_execute": True,
+                "tool": {
+                    "name": "trail_scout_simple",
+                    "args": {
+                        "location_name": "Trento",
+                        "bike_type": "mtb",
+                        "tire_size": "29",
+                    },
+                },
+            }
+        )
+        monkeypatch.setattr(
+            "bikescout.app_llm.generate_tactical_response",
+            lambda *args, **kwargs: f"{payload}\n\nLet me know if you need anything else.",
+        )
+
+        at = _new_app()
+        at.session_state["workspace_tab_selector"] = "Chat Planner"
+        at.session_state["pending_chat_prompt"] = "30 km MTB loop near Trento"
+        at.run()
+
+        assert not at.exception
+        assert scout_calls
+        assert at.session_state["mission_context"]["location_name"] == "Trento"
+
+    def test_chat_planner_applies_learned_rider_knowledge(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ORS_API_KEY", "test-key")
+        fake_geo = SimpleNamespace(
+            status="Success", lat=45.32, lon=11.65, display_name="Colli Euganei, Italy"
+        )
+        monkeypatch.setattr(
+            "bikescout.mcp_server.geocode_location",
+            lambda location_name, language="en": fake_geo,
+        )
+        scout_calls = []
+        monkeypatch.setattr(
+            "bikescout.mcp_server.trail_scout_simple",
+            lambda **kwargs: (scout_calls.append(kwargs), FAKE_MISSION_RESULT)[1],
+        )
+        model_path = tmp_path / "fake.gguf"
+        model_path.write_bytes(b"")
+        monkeypatch.setattr("bikescout.app_llm.get_local_model_path", lambda name: str(model_path))
+        monkeypatch.setattr("bikescout.app_llm.load_llm", lambda *args, **kwargs: object())
+        monkeypatch.setattr(
+            "bikescout.app_llm.generate_tactical_response",
+            lambda *args, **kwargs: json.dumps(
+                {
+                    "briefing": "Learned defaults.",
+                    "can_execute": True,
+                    "tool": {
+                        "name": "trail_scout_simple",
+                        "args": {
+                            "location_name": "Colli Euganei",
+                            "bike_type": "gravel",
+                            "tire_size": "700c",
+                            "complexity": 5,
+                            "fitness_level": "pro",
+                        },
+                    },
+                }
+            ),
+        )
+
+        at = _new_app()
+        user_id = int(at.session_state["auth_user"]["id"])
+        for _ in range(3):
+            ride_id = ride_log.save_ride(
+                user_id=user_id,
+                prompt="Gravel feedback ride",
+                briefing="Briefing",
+                result={"status": "Success", "info": {"distance_km": 40.0, "difficulty": "Hard"}},
+                bike_type="gravel",
+                location_name="Colli Euganei, Italy",
+            )
+            ride_log.save_feedback(
+                ride_id,
+                user_id=user_id,
+                route_fit="matched",
+                conditions="as_forecast",
+                fueling="right",
+                effort="too_hard",
+                distance_fit="too_long",
+                rating=3,
+            )
+
+        at.session_state["workspace_tab_selector"] = "Chat Planner"
+        at.session_state["pending_chat_prompt"] = "Gravel loop near Colli Euganei"
+        at.run()
+
+        assert not at.exception
+        assert scout_calls
+        assert scout_calls[0]["fitness_level"] == "beginner"
+        assert scout_calls[0]["distance_flex_percent"] == 20
+        assert scout_calls[0]["complexity"] == 3
 
     def test_chat_planner_follow_up_keeps_previous_ride_window(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
@@ -642,7 +1080,7 @@ class TestPlanFlow:
             ),
         )
 
-        at = AppTest.from_file(str(APP_PATH))
+        at = _new_app()
         at.session_state["workspace_tab_selector"] = "Chat Planner"
         at.session_state["mission_context"] = {
             "location_name": "Trento",
@@ -658,6 +1096,54 @@ class TestPlanFlow:
         assert scout_calls
         assert scout_calls[0]["weather_window_start_hour"] == 7
         assert scout_calls[0]["weather_window_end_hour"] == 10
+
+    def test_chat_planner_merges_venue_with_town_for_geocoding(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ORS_API_KEY", "test-key")
+        geo_queries: list[str] = []
+
+        def fake_geocode(location_name, language="en"):
+            geo_queries.append(location_name)
+            return SimpleNamespace(
+                status="Success", lat=41.74, lon=12.70, display_name="Rocca di Papa"
+            )
+
+        monkeypatch.setattr("bikescout.mcp_server.geocode_location", fake_geocode)
+        monkeypatch.setattr(
+            "bikescout.mcp_server.trail_scout_simple", lambda **kwargs: FAKE_MISSION_RESULT
+        )
+        model_path = tmp_path / "fake.gguf"
+        model_path.write_bytes(b"")
+        monkeypatch.setattr("bikescout.app_llm.get_local_model_path", lambda name: str(model_path))
+        monkeypatch.setattr("bikescout.app_llm.load_llm", lambda *args, **kwargs: object())
+        monkeypatch.setattr(
+            "bikescout.app_llm.generate_tactical_response",
+            lambda *args, **kwargs: json.dumps(
+                {
+                    "briefing": "Venue mission.",
+                    "can_execute": True,
+                    "tool": {
+                        "name": "trail_scout_simple",
+                        "args": {
+                            "location_name": "La Foresta Restaurant",
+                            "bike_type": "mtb",
+                            "tire_size": "29",
+                        },
+                    },
+                }
+            ),
+        )
+
+        at = _new_app()
+        at.session_state["workspace_tab_selector"] = "Chat Planner"
+        at.session_state["pending_chat_prompt"] = (
+            "Vorrei una ride partendo dal ristorante La Foresta a Rocca di papa"
+        )
+        at.run()
+
+        assert not at.exception
+        assert geo_queries
+        assert geo_queries[0] == "La Foresta Restaurant, Rocca di papa"
 
     def test_chat_planner_trace_records_raw_args_and_decision(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
@@ -695,7 +1181,7 @@ class TestPlanFlow:
             "bikescout.app_observability.get_or_create_session_id", lambda: "session-1"
         )
 
-        at = AppTest.from_file(str(APP_PATH))
+        at = _new_app()
         at.session_state["workspace_tab_selector"] = "Chat Planner"
         at.session_state["pending_chat_prompt"] = "30 km road loop near Trento"
         at.run()

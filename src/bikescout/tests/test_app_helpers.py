@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from bikescout.app_helpers import (
@@ -26,6 +28,7 @@ from bikescout.app_helpers import (
     ext_cast,
     extract_bike_type_from_text,
     extract_complexity_from_text,
+    extract_fitness_level_from_text,
     extract_location_hint,
     extract_point_to_point,
     extract_prefer_offroad_from_text,
@@ -33,6 +36,7 @@ from bikescout.app_helpers import (
     normalize_bike_type,
     normalize_weather_window,
     normalize_tire_size,
+    parse_llm_json,
     resolve_location_query,
     resolve_profile,
     resolve_route_mode,
@@ -125,6 +129,24 @@ class TestExtractLocationHint:
     def test_returns_none_for_too_short_hint(self):
         assert extract_location_hint("in a") is None
 
+    def test_extracts_italian_locality_after_a_venue(self):
+        assert (
+            extract_location_hint(
+                "Vorrei una ride partendo dal ristorante La Foresta a Rocca di papa"
+            )
+            == "Rocca di papa"
+        )
+
+    def test_drops_italian_request_clause_after_location(self):
+        assert extract_location_hint("Giro a Finale Ligure con salite") == "Finale Ligure"
+
+    def test_does_not_treat_lowercase_a_clause_as_location(self):
+        assert extract_location_hint("add a climb to my loop") is None
+        assert extract_location_hint("plan a 40 km ride") is None
+
+    def test_keeps_street_numbers_in_address_hints(self):
+        assert extract_location_hint("parto da Via Roma 10, Trento") == "Via Roma 10, Trento"
+
 
 class TestResolveLocationQuery:
     def test_prefers_full_text_hint_over_truncated_llm_argument(self, monkeypatch):
@@ -162,6 +184,51 @@ class TestResolveLocationQuery:
         )
         assert resolve_location_query({}, "ride near Queenstown, New Zealand") == (
             "Queenstown, New Zealand"
+        )
+
+    def test_merges_venue_argument_with_locality_from_text(self, monkeypatch):
+        monkeypatch.setattr(
+            "bikescout.app_helpers.st.session_state",
+            {"last_location_query": None, "mission_context": {}},
+        )
+        args = {"location_name": "La Foresta Restaurant"}
+        assert (
+            resolve_location_query(
+                args,
+                "Vorrei una ride partendo dal ristorante La Foresta a Rocca di papa",
+            )
+            == "La Foresta Restaurant, Rocca di papa"
+        )
+
+    def test_merges_truncated_venue_with_locality_from_text(self, monkeypatch):
+        monkeypatch.setattr(
+            "bikescout.app_helpers.st.session_state",
+            {"last_location_query": None, "mission_context": {}},
+        )
+        args = {"location_name": "La Foresta"}
+        assert (
+            resolve_location_query(
+                args,
+                "Vorrei una ride partendo dal ristorante La Foresta a Rocca di papa",
+            )
+            == "La Foresta, Rocca di papa"
+        )
+
+    def test_new_text_location_wins_when_argument_is_not_in_prompt(self, monkeypatch):
+        monkeypatch.setattr(
+            "bikescout.app_helpers.st.session_state",
+            {"last_location_query": None, "mission_context": {}},
+        )
+        args = {"location_name": "Rocca di Papa"}
+        assert resolve_location_query(args, "spostiamo la partenza a Trento") == "Trento"
+
+    def test_point_to_point_uses_start_and_ignores_destination_hint(self, monkeypatch):
+        monkeypatch.setattr(
+            "bikescout.app_helpers.st.session_state",
+            {"last_location_query": None, "mission_context": {}},
+        )
+        assert resolve_location_query({"location_name": "Torino"}, "da Torino a Cuneo") == (
+            "Torino"
         )
 
 
@@ -451,6 +518,21 @@ class TestTextIntentOverrides:
     @pytest.mark.parametrize(
         "text,expected",
         [
+            ("I am a pro rider", "pro"),
+            ("sono un agonista", "pro"),
+            ("advanced level please", "pro"),
+            ("beginner friendly loop", "beginner"),
+            ("sono principiante", "beginner"),
+            ("intermediate pace", "intermediate"),
+            ("no fitness mentioned", None),
+        ],
+    )
+    def test_fitness_level_from_text(self, text, expected):
+        assert extract_fitness_level_from_text(text) == expected
+
+    @pytest.mark.parametrize(
+        "text,expected",
+        [
             ("mostly singletrack MTB trails", True),
             ("off-road ride, avoid paved roads", True),
             ("dirt trails and no asphalt", True),
@@ -517,3 +599,39 @@ class TestSummarizeMission:
             "bike_type": "gravel",
         }
         assert summarize_mission(ctx) == "Como · 45 km · gravel"
+
+
+class TestParseLlmJson:
+    def test_parses_a_clean_object(self):
+        assert parse_llm_json('{"briefing": "ok", "can_execute": false}') == {
+            "briefing": "ok",
+            "can_execute": False,
+        }
+
+    def test_ignores_trailing_text_after_the_object(self):
+        raw = '{"briefing": "ok", "can_execute": false}\n\nLet me know if you need anything else.'
+        assert parse_llm_json(raw)["briefing"] == "ok"
+
+    def test_ignores_a_second_trailing_object(self):
+        raw = '{"briefing": "first"}\n{"briefing": "second"}'
+        assert parse_llm_json(raw) == {"briefing": "first"}
+
+    def test_strips_a_markdown_fence(self):
+        raw = '```json\n{"briefing": "fenced"}\n```'
+        assert parse_llm_json(raw) == {"briefing": "fenced"}
+
+    def test_finds_the_object_after_a_preamble(self):
+        raw = 'Here is the plan:\n{"briefing": "ready"}\nHave a good ride.'
+        assert parse_llm_json(raw) == {"briefing": "ready"}
+
+    def test_keeps_braces_inside_strings(self):
+        raw = '{"briefing": "Use {weather} and } carefully"} trailing'
+        assert parse_llm_json(raw)["briefing"] == "Use {weather} and } carefully"
+
+    def test_raises_when_no_object_is_present(self):
+        with pytest.raises(json.JSONDecodeError, match="No JSON object"):
+            parse_llm_json("I cannot help with that request.")
+
+    def test_raises_on_empty_response(self):
+        with pytest.raises(json.JSONDecodeError, match="Empty LLM response"):
+            parse_llm_json("   ")

@@ -20,7 +20,7 @@ import html
 import os
 import re
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Mapping, cast
 
 import streamlit as st
 from huggingface_hub import HfApi, hf_hub_download
@@ -33,15 +33,36 @@ from bikescout.app_helpers import (
 from bikescout.app_llm import (
     AVAILABLE_MODELS,
     CUSTOM_MODEL_OPTION,
+    LOCAL_BACKEND,
     LOCAL_MODELS_DIR,
+    OPENROUTER_FREE_ROUTER,
+    REMOTE_BACKEND,
+    REMOTE_PROVIDERS,
+    LlmSelection,
+    RemoteLlmError,
+    fetch_remote_models,
+    filter_free_models,
     get_local_model_path,
     get_model_config,
     get_model_size_label,
     load_custom_model_config,
+    remote_env_api_key,
     save_custom_model_config,
+)
+from bikescout.auth import (
+    reset_user_knowledge,
+    set_user_knowledge_enabled,
+    set_user_knowledge_key_enabled,
 )
 from bikescout.tools.gonogo import explain_verdict
 from bikescout.tools.terrain import CLIMB_PROFILE_MIN_LENGTH_M
+from bikescout.user_knowledge import (
+    KNOWLEDGE_KEYS,
+    KnowledgeEntry,
+    RiderKnowledge,
+    compute_user_knowledge,
+    format_knowledge_value,
+)
 
 
 def normalize_tire_setup(details: Any) -> dict[str, Any]:
@@ -1091,7 +1112,266 @@ def render_rider_profile_fields(*, show_heading: bool = True) -> None:
     st.session_state["rider_profile"] = profile
 
 
-def render_sidebar() -> tuple[str, int]:
+def _knowledge_key_entries(knowledge: RiderKnowledge) -> dict[str, KnowledgeEntry]:
+    """Pick one representative entry per key, preferring account-wide values."""
+    selected: dict[str, KnowledgeEntry] = {}
+    for key in KNOWLEDGE_KEYS:
+        entry = knowledge.entries.get(key)
+        if entry is None:
+            for scoped in (
+                *knowledge.bike_entries.values(),
+                *knowledge.zone_entries.values(),
+                *knowledge.terrain_entries.values(),
+            ):
+                scoped_entry = scoped.get(key)
+                if scoped_entry is not None:
+                    entry = scoped_entry
+                    break
+        if entry is not None:
+            selected[key] = entry
+    return selected
+
+
+def _knowledge_origin(knowledge: RiderKnowledge, key: str) -> str:
+    """Describe where the displayed value comes from."""
+    if key in knowledge.entries:
+        return "account-wide"
+    for bike, entries in sorted(knowledge.bike_entries.items()):
+        if key in entries:
+            return f"bike {bike}"
+    for zone, entries in sorted(knowledge.zone_entries.items()):
+        if key in entries:
+            return f"area {zone.title()}"
+    for terrain, entries in sorted(knowledge.terrain_entries.items()):
+        if key in entries:
+            area, _, soil = terrain.partition("|")
+            return f"area {area.title()} / {soil}"
+    return "learned"
+
+
+def render_rider_knowledge_panel(user: Mapping[str, Any]) -> None:
+    """Show learned calibration for the signed-in account with controls."""
+    user_id = int(user.get("id") or 0)
+    if user_id <= 0:
+        return
+
+    knowledge = compute_user_knowledge(user_id)
+    representative = _knowledge_key_entries(knowledge)
+
+    def render_refinement(label: str, entries: Mapping[str, Any]) -> None:
+        rows = [
+            (key, entry)
+            for key in KNOWLEDGE_KEYS
+            if (entry := entries.get(key)) is not None
+            and (knowledge.entries.get(key) is None or knowledge.entries[key].value != entry.value)
+        ]
+        if not rows:
+            return
+        st.markdown(f"**{label}**")
+        for key, entry in rows:
+            suffix = "" if knowledge.key_enabled(key) else " (off)"
+            st.markdown(f"**{entry.label}**: {format_knowledge_value(key, entry.value)}{suffix}")
+            st.caption(entry.rationale)
+
+    with st.sidebar.expander("Rider knowledge", expanded=False):
+        st.caption(
+            "Learned from your Ride Log feedback. It only fills defaults; explicit "
+            "requests in the planner always win. Values are refined per bike and area "
+            "when enough feedback exists."
+        )
+        has_any = bool(
+            knowledge.entries
+            or knowledge.bike_entries
+            or knowledge.zone_entries
+            or knowledge.terrain_entries
+        )
+        if not has_any:
+            st.info("Add post-ride feedback in Ride Log to start calibration.")
+        else:
+            if not knowledge.enabled:
+                st.caption("Calibration is paused. Learned values are kept but not used.")
+            for key, entry in representative.items():
+                st.markdown(f"**{entry.label}**: {format_knowledge_value(key, entry.value)}")
+                st.caption(f"{_knowledge_origin(knowledge, key)} · {entry.rationale}")
+                enabled_key = st.toggle(
+                    f"Use {entry.label.lower()}",
+                    value=knowledge.key_enabled(key),
+                    key=f"knowledge_key_toggle_{user_id}_{key}",
+                )
+                if enabled_key != knowledge.key_enabled(key):
+                    set_user_knowledge_key_enabled(user_id, key, enabled_key)
+                    st.rerun()
+
+            for bike, entries in sorted(knowledge.bike_entries.items()):
+                render_refinement(f"By bike — {bike}", entries)
+            for zone, entries in sorted(knowledge.zone_entries.items()):
+                render_refinement(f"By area — {zone.title()}", entries)
+            for terrain, entries in sorted(knowledge.terrain_entries.items()):
+                area, _, soil = terrain.partition("|")
+                render_refinement(f"By area and soil — {area.title()} / {soil}", entries)
+
+        enabled = st.toggle(
+            "Use learned calibration",
+            value=knowledge.enabled,
+            key=f"knowledge_enabled_toggle_{user_id}",
+        )
+        if enabled != knowledge.enabled:
+            set_user_knowledge_enabled(user_id, enabled)
+            st.rerun()
+
+        if has_any and st.button("Reset learned knowledge", key=f"knowledge_reset_{user_id}"):
+            reset_user_knowledge(user_id)
+            st.rerun()
+
+
+def _render_clear_chat_button() -> None:
+    """Render the shared chat reset button in the sidebar."""
+    if st.button("Clear chat & mission", use_container_width=True, key="clear_chat_button"):
+        st.session_state["messages"] = []
+        st.session_state["mission_context"] = {}
+        st.session_state["mission_history"] = []
+        st.session_state["last_location_query"] = None
+        st.session_state["last_raw_distance"] = 25.0
+        st.rerun()
+
+
+def _render_remote_model_controls(provider: str) -> LlmSelection:
+    """Render the cloud provider controls and return the selected engine."""
+    cfg = REMOTE_PROVIDERS[provider]
+    key_name = f"remote_api_key_{provider}"
+    if key_name not in st.session_state:
+        st.session_state[key_name] = remote_env_api_key(provider)
+
+    api_key = st.text_input(
+        f"{cfg.label} API key",
+        type="password",
+        key=key_name,
+        help="Kept in this session only; never written to disk.",
+    )
+
+    if provider == "custom":
+        if "remote_custom_base_url" not in st.session_state:
+            st.session_state["remote_custom_base_url"] = os.getenv(
+                "BIKESCOUT_REMOTE_BASE_URL", ""
+            ).strip()
+        base_url = st.text_input(
+            "Base URL",
+            key="remote_custom_base_url",
+            placeholder="https://api.example.com/v1",
+            help="OpenAI-compatible base URL without /chat/completions.",
+        )
+    else:
+        base_url = cfg.base_url
+        st.caption(f"Endpoint: {base_url}")
+        if cfg.docs_url:
+            st.caption(f"API keys: {cfg.docs_url}")
+
+    free_only = False
+    if provider == "openrouter":
+        free_only = bool(
+            st.checkbox(
+                "Free models only",
+                key="remote_free_only_openrouter",
+                help=(
+                    "Use the openrouter/free router or a model whose ID ends "
+                    "with :free. No paid fallback is added."
+                ),
+            )
+        )
+
+    models_key = f"remote_models_{provider}"
+    models = st.session_state.get(models_key)
+    if not isinstance(models, list):
+        models = []
+
+    if cfg.models_url:
+        if st.button(
+            "Load available models",
+            key=f"remote_load_models_{provider}",
+            use_container_width=True,
+        ):
+            try:
+                fetched = fetch_remote_models(provider, str(api_key or ""))
+            except RemoteLlmError as exc:
+                st.error(str(exc))
+                fetched = []
+            st.session_state[models_key] = fetched
+            models = fetched
+            visible_count = len(filter_free_models(fetched)) if free_only else len(fetched)
+            if fetched:
+                label = "free chat models" if free_only else "chat models"
+                st.success(f"Loaded {visible_count} {label}.")
+            else:
+                st.warning("No chat models returned. Enter the model ID manually.")
+
+    default_model = OPENROUTER_FREE_ROUTER if free_only else cfg.default_model
+    menu_models = filter_free_models(models) if free_only else list(models)
+    if free_only and models and not menu_models:
+        st.warning(
+            "No free chat models were returned. Enter openrouter/free or a :free model ID manually."
+        )
+
+    model_id = ""
+    if menu_models:
+        choice_key = f"remote_model_choice_{provider}"
+        if st.session_state.get(choice_key) not in menu_models:
+            st.session_state.pop(choice_key, None)
+        index = menu_models.index(default_model) if default_model in menu_models else 0
+        model_id = str(
+            st.selectbox(
+                "Model",
+                menu_models,
+                index=index,
+                key=choice_key,
+            )
+        )
+        with st.expander("Use a different model ID"):
+            manual = st.text_input(
+                "Custom model ID",
+                key=f"remote_model_manual_{provider}",
+                placeholder=default_model or "provider/model",
+            )
+        if manual.strip():
+            model_id = manual.strip()
+    else:
+        text_key = f"remote_model_text_{provider}"
+        current_text = str(st.session_state.get(text_key) or "").strip()
+        if free_only and (
+            not current_text
+            or (current_text != OPENROUTER_FREE_ROUTER and not current_text.endswith(":free"))
+        ):
+            st.session_state[text_key] = OPENROUTER_FREE_ROUTER
+        elif text_key not in st.session_state:
+            st.session_state[text_key] = cfg.default_model
+        model_id = str(
+            st.text_input(
+                "Model ID",
+                key=text_key,
+                placeholder=default_model or "provider/model",
+            )
+        )
+        if free_only:
+            st.caption(
+                "openrouter/free routes each request to a free model. "
+                "Free models are rate-limited and may be unavailable."
+            )
+
+    st.caption(
+        "Prompts and mission details are sent to the selected provider. "
+        "The API key stays in this session and is never written to disk."
+    )
+    _render_clear_chat_button()
+    return LlmSelection(
+        backend=REMOTE_BACKEND,
+        name=model_id.strip(),
+        provider=provider,
+        model_id=model_id.strip(),
+        api_key=str(api_key or "").strip(),
+        base_url=str(base_url or "").strip(),
+    )
+
+
+def render_sidebar() -> LlmSelection:
     with st.sidebar:
         st.markdown(
             """
@@ -1109,6 +1389,26 @@ def render_sidebar() -> tuple[str, int]:
             type="password",
             help="Required for routing, geocoding, trail analysis and planning controls.",
         )
+
+        st.subheader("AI engine")
+        engine_labels = {
+            "Local model (this machine)": LOCAL_BACKEND,
+            "OpenRouter": "openrouter",
+            "OpenCode Zen": "opencode",
+            "Other OpenAI-compatible": "custom",
+        }
+        selected_engine_label = cast(
+            str,
+            st.radio(
+                "Model source",
+                list(engine_labels),
+                key="llm_engine",
+                help="Pick a local GGUF model or a cloud OpenAI-compatible provider.",
+            ),
+        )
+        engine = engine_labels[selected_engine_label]
+        if engine != LOCAL_BACKEND:
+            return _render_remote_model_controls(engine)
 
         st.subheader("Local model")
         model_options = list(AVAILABLE_MODELS.keys()) + [CUSTOM_MODEL_OPTION]
@@ -1223,15 +1523,12 @@ def render_sidebar() -> tuple[str, int]:
                     st.rerun()
             st.warning("A local model is required to use the chat planner.")
 
-        if st.button("Clear chat & mission", use_container_width=True):
-            st.session_state["messages"] = []
-            st.session_state["mission_context"] = {}
-            st.session_state["mission_history"] = []
-            st.session_state["last_location_query"] = None
-            st.session_state["last_raw_distance"] = 25.0
-            st.rerun()
-
-        return selected_model_name, n_layers
+        _render_clear_chat_button()
+        return LlmSelection(
+            backend=LOCAL_BACKEND,
+            name=selected_model_name,
+            n_gpu_layers=n_layers,
+        )
 
 
 def _is_number(value) -> bool:

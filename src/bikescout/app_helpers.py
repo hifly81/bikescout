@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from datetime import date, timedelta
@@ -36,6 +37,100 @@ _LOCATION_CLAUSE_PATTERN = re.compile(
     r"route|routes|trail|trails|loop|climb|climbs|weather|mud|gpx|hard|easy|"
     r"beginner|intermediate|expert|pro|km|kilometers?|miles?|hours?)\b"
 )
+
+# Words that describe the kind of venue or its grammar but do not identify the
+# place itself. They are ignored when matching a model-supplied location
+# against the user's own words, so "La Foresta Restaurant" and
+# "ristorante La Foresta" share the "foresta" anchor.
+_PLACE_STOPWORDS = frozenset(
+    {
+        "a",
+        "ad",
+        "al",
+        "alla",
+        "allo",
+        "ai",
+        "agli",
+        "alle",
+        "da",
+        "dal",
+        "dalla",
+        "dallo",
+        "dai",
+        "dagli",
+        "dalle",
+        "di",
+        "del",
+        "della",
+        "dello",
+        "dei",
+        "degli",
+        "delle",
+        "in",
+        "il",
+        "lo",
+        "la",
+        "i",
+        "gli",
+        "le",
+        "l",
+        "the",
+        "of",
+        "at",
+        "near",
+        "and",
+        "e",
+        "ristorante",
+        "restaurant",
+        "trattoria",
+        "osteria",
+        "pizzeria",
+        "bar",
+        "hotel",
+        "albergo",
+        "agriturismo",
+        "rifugio",
+        "baita",
+        "cafe",
+        "caffè",
+    }
+)
+
+
+def _normalize_place_text(value: str) -> str:
+    """Lowercase and compact a place string for containment checks."""
+    return re.sub(r"\s+", " ", str(value).strip().strip(" .,;:-")).casefold()
+
+
+def _place_contains(container: str, inner: str) -> bool:
+    """Return True when ``inner`` appears as whole words inside ``container``."""
+    container_norm = _normalize_place_text(container)
+    inner_norm = _normalize_place_text(inner)
+    if not container_norm or not inner_norm:
+        return False
+    return re.search(rf"(?<!\w){re.escape(inner_norm)}(?!\w)", container_norm) is not None
+
+
+def _place_anchor_tokens(value: str) -> list[str]:
+    """Return the distinctive words of a place name, dropping venue and grammar words."""
+    tokens = re.findall(r"[^\W\d_]+", _normalize_place_text(value), flags=re.UNICODE)
+    return [token for token in tokens if len(token) >= 3 and token not in _PLACE_STOPWORDS]
+
+
+def _first_anchor_position(value: str, text: str) -> int | None:
+    """Find where the distinctive part of ``value`` first appears in ``text``."""
+    text_norm = _normalize_place_text(text)
+    positions = [
+        position
+        for token in _place_anchor_tokens(value)
+        if (position := text_norm.find(token)) >= 0
+    ]
+    return min(positions) if positions else None
+
+
+def _merge_place_strings(primary: str, qualifier: str) -> str:
+    """Join a venue argument with a locality found in the user's message."""
+    return f"{primary.strip().rstrip(',')}, {qualifier.strip().lstrip(',')}"
 
 
 def ext_cast(val: Any, to_type, default):
@@ -67,6 +162,12 @@ def extract_location_hint(text: str | None) -> str | None:
 
     patterns = [
         r"(?i)\bnear(?:by)?\s+([^.;\n]+)",
+        # Italian "a/ad" before a capitalized place, e.g.
+        # "partendo dal ristorante La Foresta a Rocca di papa".
+        # The capture is case-sensitive so "add a climb" and "a 30 km ride"
+        # do not become locations. It runs before the generic "in" pattern so
+        # names such as "San Giovanni in Marignano" stay intact.
+        r"\b(?:a|ad)\s+([A-ZÀ-ÖØ-Þ][^.;\n]*)",
         r"(?i)\b(?:around|in|at)\s+([^.;\n]+)",
         r"(?i)\b(?:vicino a|intorno a|da)\s+([^.;\n]+)",
     ]
@@ -78,7 +179,17 @@ def extract_location_hint(text: str | None) -> str | None:
             # Drop trailing request clauses but keep comma qualifiers such as
             # "Queenstown, New Zealand"; truncating at the comma loses the
             # country and makes ambiguous place names resolve to the wrong one.
-            hint = re.split(r"(?i)\s+i'm\b|\s+add\b|\s+with\b", hint)[0].strip()
+            hint = re.split(
+                r"(?i:\s+i'm\b|\s+add\b|\s+with\b)"
+                r"|\s+con\b"
+                r"|\s+(?:da|di|per|con)\s+(?=\d)"
+                r"|\s+(?=\d+\s*(?:km|kilometers?|kilometres?|miles?|mi|hours?|h|"
+                r"min|minutes?|metres?|meters?|m)\b)"
+                r"|\s+(?:per|da|di)\s+(?=domani\b|oggi\b|dopodomani\b|weekend\b|"
+                r"sabato\b|domenica\b|lunedì\b|martedì\b|mercoledì\b|giovedì\b|"
+                r"venerdì\b)",
+                hint,
+            )[0].strip()
             parts = [part.strip() for part in hint.split(",") if part.strip()]
             cleaned = parts[:1]
             for part in parts[1:]:
@@ -86,7 +197,7 @@ def extract_location_hint(text: str | None) -> str | None:
                     break
                 cleaned.append(part)
             hint = ", ".join(cleaned).strip(" .;:-")
-            if len(hint) >= 3:
+            if len(hint) >= 3 and not hint[0].isdigit():
                 return hint
     return None
 
@@ -362,6 +473,31 @@ def extract_complexity_from_text(user_input: str) -> int | None:
     return None
 
 
+_FITNESS_PATTERNS = (
+    (
+        r"\bpro\b|\bexpert\b|\badvanced\b|\bagonista\b|\bespert[oa]\b",
+        "pro",
+    ),
+    (
+        r"\bbeginner\b|\bnovice\b|\bprincipiante\b|\balle prime armi\b",
+        "beginner",
+    ),
+    (
+        r"\bintermediate\b|\bintermedio\b",
+        "intermediate",
+    ),
+)
+
+
+def extract_fitness_level_from_text(user_input: str) -> str | None:
+    """Return an explicitly stated fitness level, or ``None`` when absent."""
+    text = str(user_input or "").lower()
+    for pattern, value in _FITNESS_PATTERNS:
+        if re.search(pattern, text):
+            return value
+    return None
+
+
 def _hour_from_token(token: str, meridiem: str | None) -> int:
     """Convert a spoken hour token to a 0-23 hour."""
     hour = int(token) % 24
@@ -522,25 +658,42 @@ def summarize_mission(ctx: dict) -> str:
 
 def resolve_location_query(args: dict, user_input: str) -> str | None:
     """
-    Resolve the location query, preferring the explicit text over the LLM argument.
+    Resolve the location query, preferring the user's full text over a truncated LLM value.
 
     The planner sometimes shortens "Queenstown, New Zealand" to "Queenstown",
-    which is ambiguous and can resolve to another continent. When the text hint
-    extends the LLM value with a qualifier, the full text hint wins.
+    which is ambiguous and can resolve to another continent. It may also keep a
+    venue name ("La Foresta Restaurant") but drop the town the user named
+    ("Rocca di Papa"), which can resolve to a venue on another continent. When
+    the user text adds a locality after the model's venue, the two are merged
+    into one query. When the model value is not even mentioned in the text, the
+    text location wins (the user changed the start).
     """
     arg_location = str(args.get("location_name") or "").strip()
     hint = extract_location_hint(user_input)
+    point_to_point = extract_point_to_point(user_input)
 
-    location = arg_location
-    if hint:
-        hint_extends_arg = (
-            arg_location
-            and len(hint) > len(arg_location)
-            and hint.casefold().startswith(arg_location.casefold())
-            and not hint[len(arg_location)].isalnum()
-        )
-        if not arg_location or hint_extends_arg:
+    location: str | None = None
+    if point_to_point:
+        start = point_to_point[0].strip()
+        location = arg_location if _place_contains(arg_location, start) else start
+    elif not arg_location:
+        location = hint
+    elif not hint:
+        location = arg_location
+    else:
+        if _normalize_place_text(hint) == _normalize_place_text(arg_location):
+            location = arg_location
+        elif _place_contains(hint, arg_location):
             location = hint
+        elif _place_contains(arg_location, hint):
+            location = arg_location
+        else:
+            arg_position = _first_anchor_position(arg_location, user_input)
+            hint_position = _normalize_place_text(user_input).find(_normalize_place_text(hint))
+            if arg_position is not None and hint_position > arg_position:
+                location = _merge_place_strings(arg_location, hint)
+            else:
+                location = hint
 
     return (
         location
@@ -766,6 +919,7 @@ def normalize_direction_bias(value) -> list[str]:
 
 def init_session_state() -> None:
     defaults = {
+        "auth_user": None,
         "messages": [],
         "mission_context": {},
         "mission_history": [],
@@ -865,3 +1019,44 @@ def append_mission_summary(text: str) -> str:
     if not ctx:
         return text
     return f"{text}\n\n[{summarize_mission(ctx)}]"
+
+
+def parse_llm_json(raw: str) -> Any:
+    """Parse the first JSON object in an LLM response, ignoring extra text.
+
+    Local models usually return a clean object, but cloud providers sometimes
+    append a closing sentence, a Markdown fence or a second JSON object. A
+    plain ``json.loads`` rejects those with ``Extra data``, so fall back to
+    decoding the first complete object found in the response.
+
+    Raises:
+        json.JSONDecodeError: When no JSON object can be decoded.
+    """
+    text = (raw or "").strip()
+    if not text:
+        raise json.JSONDecodeError("Empty LLM response", text, 0)
+
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+
+    fenced = re.search(r"```(?:json)?\s*(.*?)```", text, re.DOTALL | re.IGNORECASE)
+    if fenced:
+        try:
+            return json.loads(fenced.group(1).strip())
+        except json.JSONDecodeError:
+            pass
+
+    decoder = json.JSONDecoder()
+    for index, char in enumerate(text):
+        if char != "{":
+            continue
+        try:
+            value, _ = decoder.raw_decode(text[index:])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict):
+            return value
+
+    raise json.JSONDecodeError("No JSON object found in the LLM response", text, 0)

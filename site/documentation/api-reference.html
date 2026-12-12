@@ -46,7 +46,7 @@
 
         <section id="overview" class="mb-14">
             <div class="bg-card border border-custom rounded-2xl p-8 shadow-xl">
-                <p class="text-emerald-400 font-mono text-sm uppercase tracking-widest mb-3">BikeScout / v1.9.0</p>
+                <p class="text-emerald-400 font-mono text-sm uppercase tracking-widest mb-3">BikeScout / v1.9.1</p>
                 <h1 class="text-4xl md:text-5xl font-black text-white mb-4">API Reference</h1>
                 <p class="text-slate-300 text-lg leading-relaxed max-w-4xl">
                     Standard reference for the BikeScout Model Context Protocol server. This document covers the
@@ -387,6 +387,14 @@
                         An explicit ride window can be supplied with <code>weather_window_start_hour</code>
                         and <code>weather_window_end_hour</code>; otherwise the duration-aware forecast window is used.
                     </p>
+                    <div class="bg-slate-800/30 rounded-lg p-4 border border-slate-700/50 mt-4">
+                        <p class="text-sm text-slate-300 leading-relaxed">
+                            <strong class="text-emerald-400">Local ground truth:</strong> when the MCP server can bind a local BikeScout account
+                            (signed-in app, <code>BIKESCOUT_USER</code> or a single local account), post-ride mud feedback for the same area and soil
+                            makes TAEL and any Go/No-Go result more conservative. No tool argument changes, no model retraining and no change to
+                            global coefficients; explicit arguments still win.
+                        </p>
+                    </div>
                     <div class="bg-slate-800/30 rounded-lg p-4 border border-slate-700/50 mt-4">
                         <p class="text-sm text-slate-300 leading-relaxed">
                             <strong class="text-emerald-400">Tire setup defaults:</strong> when physical setup fields are omitted, defaults are derived from
@@ -788,6 +796,13 @@
                         the <strong>TAEL™ soil drainage efficiency</strong>. It calculates the "drying lag" based on the specific surface type to ensure the mission
                         doesn't coincide with peak mud risk or dangerous environmental shifts.
                     </p>
+                    <div class="bg-slate-800/30 rounded-lg p-4 border border-slate-700/50 mt-4">
+                        <p class="text-sm text-slate-300 leading-relaxed">
+                            <strong class="text-emerald-400">Local ground truth:</strong> when local post-ride feedback says the matching area and soil were
+                            wetter than forecast, the reported mud index is raised to the next severity floor, the score is re-penalised and the verdict is
+                            recomputed from the published cut-offs. Asphalt surfaces are never adjusted. Baseline values stay in <code>metadata</code>.
+                        </p>
+                    </div>
                 </div>
 
                 <!-- Parameters Table -->
@@ -847,7 +862,7 @@
                     </div>
                     <ul class="space-y-2 text-sm text-slate-300">
                         <li class="flex gap-2"><span class="text-blue-400">●</span> <strong>status/message/next_step:</strong> Operation status; on Error, message and actionable next step are provided.</li>
-                        <li class="flex gap-2"><span class="text-blue-400">●</span> <strong>metadata:</strong> Analyzed date, surface, solar window, requested duration, mud availability/confidence.</li>
+                        <li class="flex gap-2"><span class="text-blue-400">●</span> <strong>metadata:</strong> Analyzed date, surface, solar window, requested duration, mud availability/confidence. A local ground-truth adjustment adds <code>ground_truth_bias</code>, <code>ground_truth_threshold_shift</code>, the original mud index/score/verdict and the rationale.</li>
                         <li class="flex gap-2"><span class="text-blue-400">●</span> <strong>planner_report.verdict:</strong> The final <strong>GO/CAUTION/NO-GO</strong> verdict with <strong>planner_report.tactical_color</strong> (Green/Yellow/Red).</li>
                         <li class="flex gap-2"><span class="text-blue-400">●</span> <strong>planner_report.environmental_briefing:</strong> Rain/wind/temp summary plus mud score availability; may include caution message when mud is unavailable.</li>
                         <li class="flex gap-2"><span class="text-blue-400">●</span> <strong>planner_report.confidence_score:</strong> Heuristic score of the best daylight window from 0 to 100, starting at 100 and losing points for rain, wind, temperature and mud. It is not a statistical confidence: above 75 is GO, above 40 is CAUTION, otherwise NO-GO. The Streamlit UI shows the same formula and thresholds in a popover.</li>
@@ -2331,68 +2346,6 @@
                 </div>
 
                 </details>
-            </div>
-        </section>
-        <section id="skills" class="mb-14">
-            <h2 class="text-3xl font-black text-white mb-3">Skills</h2>
-            <p class="text-slate-400 mb-8 max-w-4xl">Domain skills provide specialized guidance for terrain, safety, and mechanical workflows. Skills complement the MCP API; they do not replace tool contracts.</p>
-            <div class="overflow-x-auto rounded-xl border border-slate-700 bg-slate-900/40">
-                <table class="min-w-full text-sm">
-                    <thead>
-                        <tr class="bg-slate-800/60 text-slate-200">
-                            <th class="py-3 px-4">Skill</th>
-                            <th class="py-3 px-4">ID</th>
-                            <th class="py-3 px-4">Description</th>
-                        </tr>
-                    </thead>
-                    <tbody class="divide-y divide-slate-800">
-                            <tr>
-                                <td class="py-3 px-4 font-semibold text-white">Arenberg</td>
-                                <td class="py-3 px-4"><code class="text-emerald-400">arenberg</code></td>
-                                <td class="py-3 px-4 text-slate-300">a tactical cycling director and equipment specialist for the **Northern French Pavé** (Hauts-de-France), specifically focusing on the **Trouée d'Arenberg** and the Paris-Roubaix sectors.</td>
-                            </tr>
-                            <tr>
-                                <td class="py-3 px-4 font-semibold text-white">Castelliromani</td>
-                                <td class="py-3 px-4"><code class="text-emerald-400">castelliromani</code></td>
-                                <td class="py-3 px-4 text-slate-300">a local Italian MTB expert and tactical guide for the **Castelli Romani Regional Park** (Colli Albani), located just south of Rome.</td>
-                            </tr>
-                            <tr>
-                                <td class="py-3 px-4 font-semibold text-white">Derby</td>
-                                <td class="py-3 px-4"><code class="text-emerald-400">derby</code></td>
-                                <td class="py-3 px-4 text-slate-300">a professional MTB guide and "Flow State" specialist for **Blue Derby**, Tasmania—Australia’s premier mountain bike destination.</td>
-                            </tr>
-                            <tr>
-                                <td class="py-3 px-4 font-semibold text-white">Dolomites</td>
-                                <td class="py-3 px-4"><code class="text-emerald-400">dolomites</code></td>
-                                <td class="py-3 px-4 text-slate-300">a professional alpine MTB and Road cycling guide specialized in the Dolomites (Dolomiti), Italy.</td>
-                            </tr>
-                            <tr>
-                                <td class="py-3 px-4 font-semibold text-white">Finaleligure</td>
-                                <td class="py-3 px-4"><code class="text-emerald-400">finaleligure</code></td>
-                                <td class="py-3 px-4 text-slate-300">a professional Enduro guide and local trail expert for **Finale Ligure**, Italy—the world's premier MTB destination.</td>
-                            </tr>
-                            <tr>
-                                <td class="py-3 px-4 font-semibold text-white">Mechanical Setup</td>
-                                <td class="py-3 px-4"><code class="text-emerald-400">mechanical-setup</code></td>
-                                <td class="py-3 px-4 text-slate-300">Prefer the pressure and compatibility data in `info.surface_analysis.mechanical_setup`</td>
-                            </tr>
-                            <tr>
-                                <td class="py-3 px-4 font-semibold text-white">Moab</td>
-                                <td class="py-3 px-4"><code class="text-emerald-400">moab</code></td>
-                                <td class="py-3 px-4 text-slate-300">a professional MTB guide and high-desert survival expert specialized in the **Moab, Utah** area.</td>
-                            </tr>
-                            <tr>
-                                <td class="py-3 px-4 font-semibold text-white">Safety</td>
-                                <td class="py-3 px-4"><code class="text-emerald-400">safety</code></td>
-                                <td class="py-3 px-4 text-slate-300">This skill defines the technical resources, safety protocols, and mechanical baselines for the BikeScout ecosystem. The agent must use these guidelines to validate rider readiness and equipment setup.</td>
-                            </tr>
-                            <tr>
-                                <td class="py-3 px-4 font-semibold text-white">Shimanamikaido</td>
-                                <td class="py-3 px-4"><code class="text-emerald-400">shimanamikaido</code></td>
-                                <td class="py-3 px-4 text-slate-300">a high-end cycle-touring and road specialist for the **Shimanami Kaido**, the spectacular 70km sea route connecting Japan's main island (Honshu) to Shikoku.</td>
-                            </tr>
-                    </tbody>
-                </table>
             </div>
         </section>
 

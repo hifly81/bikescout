@@ -1,5 +1,25 @@
 # Changelog - BikeScout
 
+## [Unreleased]
+* feat(auth): add local accounts and per-user Ride Log
+* feat(planner): calibrate planner defaults from post-ride feedback
+* feat(planner): refine rider knowledge by climb load, bike type and ride area
+* feat(planner): switch each learned value on or off from the Rider knowledge panel
+* feat(planner): calibrate e-bike battery estimates from post-ride feedback
+* feat(planner): learn mud ground truth per area and soil from ride feedback
+* feat(planner): escalate mud severity when local ground truth is wetter than forecast
+* feat(gonogo): apply local mud ground truth to Go/No-Go verdicts
+* feat(mcp): apply the same local mud ground truth inside MCP tools
+* feat(planner): add cloud LLM providers (OpenRouter, OpenCode Zen, custom OpenAI-compatible)
+* feat(planner): add a Free models only filter for OpenRouter
+* fix(planner): tolerate extra text after the JSON object returned by cloud models
+* fix(planner): keep the town when a chat prompt names a venue
+
+## [1.9.1]
+* feat(ride-log): add JSON export and delete actions ([ab627f2](https://github.com/hifly81/bikescout/commit/ab627f2ca110b033b700c34600a2365033653651))
+* chore(distribution): add MCP manifests and improve onboarding ([a869d50](https://github.com/hifly81/bikescout/commit/a869d5016396130625123394f9cf3476c5c94b21))
+* changelog ([c96d8fc](https://github.com/hifly81/bikescout/commit/c96d8fc17f3b6c95522ff3db2c327677fbc91c05))
+
 ## [1.9.0]
 * release 1.9.0 ([d39882d](https://github.com/hifly81/bikescout/commit/d39882d9db1751e2d1879409982e3a716bdf33fc))
 * fix(ui): explain Go/No-Go verdicts and clean up summary cards ([45d3976](https://github.com/hifly81/bikescout/commit/45d39766e05d4cb180e8dd9ce6566a297a1b936b))

@@ -27,6 +27,7 @@ import streamlit as st
 
 import bikescout.mcp_server as mcp_server_module
 from bikescout.app_diagnostics import log_advisories, log_payload
+from bikescout.auth import authenticate, create_user
 from bikescout.app_helpers import (
     append_mission_summary,
     apply_text_overrides,
@@ -34,9 +35,13 @@ from bikescout.app_helpers import (
     difficulty_to_waypoints,
     ext_cast,
     extract_avoid_urban_from_text,
+    extract_bike_type_from_text,
+    extract_complexity_from_text,
     extract_direction_bias_from_text,
     extract_distance_flex_from_text,
     extract_distance_km_from_text,
+    extract_fitness_level_from_text,
+    extract_location_hint,
     extract_point_to_point,
     extract_prefer_rural_from_text,
     get_default_analysis_date,
@@ -47,6 +52,7 @@ from bikescout.app_helpers import (
     normalize_tire_size,
     normalize_weather_window,
     parse_analysis_date_or_error,
+    parse_llm_json,
     resolve_location_query,
     resolve_profile,
     resolve_route_mode,
@@ -55,10 +61,13 @@ from bikescout.app_helpers import (
     wants_overlay,
 )
 from bikescout.app_llm import (
+    REMOTE_PROVIDERS,
     LlamaChatModel,
+    RemoteChatModel,
     generate_tactical_response,
     get_local_model_path,
     load_llm,
+    load_remote_llm,
 )
 from bikescout.app_observability import (
     TurnTrace,
@@ -73,6 +82,7 @@ from bikescout.app_ui_helpers import (
     inject_global_styles,
     metric_card,
     render_empty_state,
+    render_rider_knowledge_panel,
     render_route_results,
     render_rider_profile_fields,
     reset_climb_profile_state,
@@ -86,11 +96,18 @@ from bikescout.mcp_server import (
     trail_scout_simple,
 )
 from bikescout.ride_log import (
+    BATTERY_FIT_OPTIONS,
     CONDITION_OPTIONS,
+    DISTANCE_FIT_OPTIONS,
+    EFFORT_OPTIONS,
     FUELING_OPTIONS,
+    MUD_ACTUAL_OPTIONS,
     ROUTE_FIT_OPTIONS,
+    delete_ride,
+    export_rides,
     get_feedback,
     get_ride,
+    get_ride_export,
     list_rides,
     mark_scores_synced,
     save_feedback,
@@ -100,6 +117,13 @@ from bikescout.tools.bike_setup import (
     default_casing_type,
     default_rim_internal_width_mm,
     default_tire_width_mm,
+)
+from bikescout.user_knowledge import (
+    apply_mud_ground_truth,
+    compute_user_knowledge,
+    set_active_knowledge_user,
+    set_active_knowledge_zone,
+    zone_key,
 )
 
 
@@ -114,6 +138,116 @@ st.set_page_config(
 ORS_KEY_REQUIRED_MESSAGE = "OpenRouteService key is not set. Add it in the sidebar or set ORS_API_KEY in the local .env file."
 
 logger = logging.getLogger(__name__)
+
+_USER_SCOPED_SESSION_KEYS = (
+    "messages",
+    "mission_context",
+    "mission_history",
+    "last_location_query",
+    "last_raw_distance",
+    "pending_tab_redirect",
+    "pending_chat_prompt",
+    "pending_chat_hidden",
+    "pending_plan_request",
+    "langfuse_session_id",
+    "rider_profile",
+    "ride_log_selector",
+    "ride_log_export_all",
+    "ride_log_notice",
+    "ride_log_action_error",
+)
+
+
+def _current_user() -> dict[str, Any] | None:
+    """Return the authenticated account stored in session state, if any."""
+    user = st.session_state.get("auth_user")
+    if isinstance(user, dict) and int(user.get("id") or 0) > 0:
+        return user
+    return None
+
+
+def _current_user_id() -> int:
+    """Return the authenticated account id, or 0 when no one is signed in."""
+    user = _current_user()
+    return int(user["id"]) if user is not None else 0
+
+
+def _render_auth_screen() -> None:
+    """Render the local sign-in and account-creation forms."""
+    st.markdown("## BikeScout")
+    st.caption(
+        "Local account. Credentials and ride history stay on this machine in the Ride Log database."
+    )
+    sign_in_tab, create_tab = st.tabs(["Sign in", "Create account"])
+
+    with sign_in_tab:
+        with st.form("auth_sign_in_form"):
+            username = st.text_input("Username", key="auth_sign_in_username")
+            password = st.text_input("Password", type="password", key="auth_sign_in_password")
+            submitted = st.form_submit_button("Sign in", type="primary")
+        if submitted:
+            user = authenticate(username, password)
+            if user is None:
+                st.error("Invalid username or password.")
+            else:
+                st.session_state["auth_user"] = user
+                st.rerun()
+
+    with create_tab:
+        st.caption(
+            "Creating the first account on this device removes rides saved before accounts existed."
+        )
+        with st.form("auth_create_account_form"):
+            username = st.text_input(
+                "Username",
+                key="auth_create_username",
+                help="3-32 characters: letters, numbers, dot, dash or underscore.",
+            )
+            password = st.text_input(
+                "Password",
+                type="password",
+                key="auth_create_password",
+                help="At least 8 characters.",
+            )
+            confirm = st.text_input("Confirm password", type="password", key="auth_create_confirm")
+            submitted = st.form_submit_button("Create account", type="primary")
+        if submitted:
+            if password != confirm:
+                st.error("Passwords do not match.")
+            else:
+                try:
+                    user = create_user(username, password)
+                except ValueError as exc:
+                    st.error(str(exc))
+                else:
+                    st.session_state["auth_user"] = user
+                    st.rerun()
+
+
+def _require_auth() -> dict[str, Any]:
+    """Stop the app at the sign-in screen until a local account is active."""
+    user = _current_user()
+    if user is not None:
+        set_active_knowledge_user(int(user["id"]))
+        return user
+    set_active_knowledge_user(None)
+    _render_auth_screen()
+    st.stop()
+    raise RuntimeError("Authentication is required")
+
+
+def _sign_out() -> None:
+    """Clear the active account and every user-scoped session key."""
+    for raw_key in list(st.session_state.keys()):
+        key = str(raw_key)
+        if (
+            key == "auth_user"
+            or key in _USER_SCOPED_SESSION_KEYS
+            or key.startswith(("auth_", "ride_feedback_", "ride_log_", "rider_profile_"))
+        ):
+            st.session_state.pop(key, None)
+    st.session_state["auth_user"] = None
+    st.rerun()
 
 
 def _gonogo_surface_for_bike(
@@ -167,8 +301,13 @@ def _persist_ride(
     route_mode: str | None = None,
 ) -> None:
     """Store a planned ride without letting persistence failures break planning."""
+    user_id = _current_user_id()
+    if not user_id:
+        logger.warning("Ride log persistence skipped: no authenticated account.")
+        return
     try:
         save_ride(
+            user_id=user_id,
             prompt=prompt,
             briefing=briefing,
             result=result,
@@ -228,6 +367,13 @@ def _run_gonogo_for_request(
         return None, f"{type(exc).__name__}: {exc}"
 
 
+def _set_progress(progress_bar: Any, value: int, text: str) -> None:
+    """Advance the optional mission progress bar without failing the turn."""
+    if progress_bar is None:
+        return
+    progress_bar.progress(max(0, min(100, int(value))), text=text)
+
+
 def _execute_and_store_request(plan_request: dict) -> None:
     with st.chat_message("assistant"):
         assistant_text, had_visual_result = execute_plan_request(plan_request)
@@ -243,7 +389,11 @@ def _execute_and_store_request(plan_request: dict) -> None:
     )
 
 
-def render_chat_tab(llm: LlamaChatModel | None, model_name: str = "unknown") -> None:
+def render_chat_tab(
+    llm: LlamaChatModel | RemoteChatModel | None,
+    model_name: str = "unknown",
+    llm_hint: str = "",
+) -> None:
     section_intro(
         "AI Ride Planner",
         "Chat with BikeScout to generate route plans, tactical overlays, logistics, and exports.",
@@ -306,7 +456,9 @@ def render_chat_tab(llm: LlamaChatModel | None, model_name: str = "unknown") -> 
 
     if llm is None:
         with st.chat_message("assistant"):
-            st.error("Local model not available. Download a model from the sidebar first.")
+            st.error(
+                llm_hint or "AI model not available. Configure the AI engine in the sidebar first."
+            )
         return
 
     st.session_state["messages"].append({"role": "user", "content": prompt})
@@ -314,32 +466,63 @@ def render_chat_tab(llm: LlamaChatModel | None, model_name: str = "unknown") -> 
         st.markdown(prompt)
 
     llm_messages = list(st.session_state["messages"])
+    rider_knowledge = compute_user_knowledge(_current_user_id())
+    knowledge_context = st.session_state.get("mission_context") or {}
+    knowledge_bike = knowledge_context.get("bike_type") or extract_bike_type_from_text(prompt)
+    knowledge_zone = zone_key(
+        knowledge_context.get("location_name") or extract_location_hint(prompt)
+    )
 
     with st.chat_message("assistant"):
+        progress_bar = st.progress(
+            5, text="Interpreting your request with the selected AI model..."
+        )
         with turn_trace(
             session_id=get_or_create_session_id(),
             user_input=prompt,
             model_name=model_name,
         ) as trace:
-            with trace.llm_generation(
-                model=model_name,
-                input_data=[
-                    {"role": str(item.get("role", "")), "content": str(item.get("content", ""))}
-                    for item in llm_messages
-                ],
-            ) as generation:
-                usage_sink: dict[str, int] = {}
-                raw_output = generate_tactical_response(
-                    llm_messages,
-                    llm,
-                    mission_context=st.session_state.get("mission_context"),
-                    usage_sink=usage_sink,
-                )
-                generation.output = raw_output
-                generation.usage = usage_sink or None
+            with st.spinner("Interpreting your request..."):
+                with trace.llm_generation(
+                    model=model_name,
+                    input_data=[
+                        {
+                            "role": str(item.get("role", "")),
+                            "content": str(item.get("content", "")),
+                        }
+                        for item in llm_messages
+                    ],
+                ) as generation:
+                    usage_sink: dict[str, int] = {}
+                    try:
+                        raw_output = generate_tactical_response(
+                            llm_messages,
+                            llm,
+                            mission_context=st.session_state.get("mission_context"),
+                            usage_sink=usage_sink,
+                            rider_knowledge=rider_knowledge.as_prompt_block(
+                                bike_type=knowledge_bike, zone=knowledge_zone
+                            ),
+                        )
+                    except Exception as exc:  # noqa: BLE001 - surface provider failures
+                        message = f"AI request failed: {exc}"
+                        generation.output = message
+                        progress_bar.empty()
+                        st.error(message)
+                        st.session_state["messages"].append(
+                            {"role": "assistant", "content": message}
+                        )
+                        return
+                    generation.output = raw_output
+                    generation.usage = usage_sink or None
 
+            _set_progress(progress_bar, 15, "Request interpreted. Preparing the route analysis...")
             final_briefing, had_visual_result = process_local_mcp_request(
-                raw_output, prompt, trace=trace, model_name=model_name
+                raw_output,
+                prompt,
+                trace=trace,
+                model_name=model_name,
+                progress_bar=progress_bar,
             )
             trace.set_output({"briefing": final_briefing, "had_visual_result": had_visual_result})
 
@@ -500,6 +683,7 @@ def execute_plan_request(plan_request: dict) -> tuple[str, bool]:
 
         log_payload("ENGINE_REQUEST", valid_args)
 
+        set_active_knowledge_zone(getattr(geo, "display_name", start_location))
         result = trail_scout_simple(**valid_args)
         res_data = cast(
             dict[str, Any],
@@ -519,6 +703,12 @@ def execute_plan_request(plan_request: dict) -> tuple[str, bool]:
             res_data["ride_window_planner"] = gonogo_data
         if gonogo_error:
             res_data["ride_window_planner_error"] = gonogo_error
+
+        apply_mud_ground_truth(
+            res_data,
+            compute_user_knowledge(_current_user_id()),
+            getattr(geo, "display_name", start_location),
+        )
 
         _persist_ride(
             prompt=_guided_plan_prompt(plan_request, res_data),
@@ -549,6 +739,7 @@ def process_local_mcp_request(
     user_input: str,
     trace: TurnTrace | None = None,
     model_name: str = "unknown",
+    progress_bar: Any = None,
 ) -> tuple[str, bool]:
     trace = trace or TurnTrace()
     res_data = None
@@ -556,19 +747,18 @@ def process_local_mcp_request(
     had_visual_result = False
 
     with st.status("Executing analysis...", expanded=True) as status_box:
+        if progress_bar is None:
+            progress_bar = st.progress(0, text="Executing analysis...")
         try:
-            clean_json_str = raw_llm_json.strip()
-            if clean_json_str.startswith("```json"):
-                clean_json_str = clean_json_str[7:-3].strip()
-            elif clean_json_str.startswith("```"):
-                clean_json_str = clean_json_str[3:-3].strip()
-
-            data = json.loads(clean_json_str)
+            data = parse_llm_json(raw_llm_json)
             briefing_text = data.get("briefing", "Analysis complete.")
             can_execute = data.get("can_execute", False)
             tool_data = data.get("tool") or {}
             args = tool_data.get("args") or {}
             raw_args = dict(args)
+            knowledge = compute_user_knowledge(_current_user_id())
+            fresh_mission = not bool(st.session_state.get("mission_context"))
+            _set_progress(progress_bar, 20, "Request understood.")
 
             # User-friendly date guard: catch invalid/too-far dates even when model set can_execute=false.
             raw_target_date = args.get("target_date") or args.get("gonogo_target_date")
@@ -580,6 +770,9 @@ def process_local_mcp_request(
                     default_date = get_default_analysis_date().isoformat()
                     max_date = get_max_analysis_date().isoformat()
                     status_box.update(label="Date not supported", state="error")
+                    _set_progress(
+                        progress_bar, 20, "Analysis stopped: date outside the forecast window."
+                    )
                     friendly = (
                         f"Non posso generare l'analisi per la data **{raw_target_date}**. "
                         f"Le previsioni meteo oltre 5 giorni non sono abbastanza affidabili. "
@@ -597,12 +790,18 @@ def process_local_mcp_request(
                         default_date = get_default_analysis_date().isoformat()
                         max_date = get_max_analysis_date().isoformat()
                         status_box.update(label="Date not supported", state="error")
+                        _set_progress(
+                            progress_bar,
+                            20,
+                            "Analysis stopped: date outside the forecast window.",
+                        )
                         return (
                             f"Non posso generare l'analisi per la data **{dm}**. "
                             f"Le previsioni meteo oltre 5 giorni non sono abbastanza affidabili. "
                             f"Scegli una data tra **{default_date}** (domani) e **{max_date}**."
                         ), False
                 status_box.update(label="Completed", state="complete")
+                _set_progress(progress_bar, 100, "Analysis complete.")
                 return briefing_text, False
 
             tool_name = tool_data.get("name")
@@ -625,9 +824,6 @@ def process_local_mcp_request(
             if parsed_prefer_rural and "prefer_rural" not in args:
                 args["prefer_rural"] = True
 
-            if "distance_flex_percent" not in args:
-                args["distance_flex_percent"] = parsed_flex_percent
-
             if parsed_priority_mode and not args.get("priority_mode"):
                 args["priority_mode"] = parsed_priority_mode
 
@@ -636,6 +832,7 @@ def process_local_mcp_request(
 
             if tool_name != "trail_scout_simple":
                 status_box.update(label="Completed", state="complete")
+                _set_progress(progress_bar, 100, "Analysis complete.")
                 return briefing_text, False
 
             route_mode = resolve_route_mode(args, user_input)
@@ -645,11 +842,14 @@ def process_local_mcp_request(
             location_query = resolve_location_query(args, user_input)
             if not location_query:
                 status_box.update(label="Geolocation failed", state="error")
+                _set_progress(progress_bar, 35, "Analysis stopped: starting location missing.")
                 return "Please specify a starting location.", False
 
+            _set_progress(progress_bar, 35, "Resolving the starting location...")
             geo = geocode_location(location_name=location_query)
             if getattr(geo, "status", None) != "Success":
                 status_box.update(label="Geolocation failed", state="error")
+                _set_progress(progress_bar, 35, "Analysis stopped: location not found.")
                 return f"Could not geocode: {location_query}", False
 
             if route_mode == "point_to_point":
@@ -662,11 +862,13 @@ def process_local_mcp_request(
                         dest_name = ab[1]
                 if not dest_name:
                     status_box.update(label="Missing destination", state="error")
+                    _set_progress(progress_bar, 35, "Analysis stopped: destination missing.")
                     return "Please specify both start and destination.", False
 
                 geo_dest = geocode_location(location_name=dest_name)
                 if getattr(geo_dest, "status", None) != "Success":
                     status_box.update(label="Destination geolocation failed", state="error")
+                    _set_progress(progress_bar, 35, "Analysis stopped: destination not found.")
                     return f"Could not geocode destination: {dest_name}", False
 
                 dest_lat = float(geo_dest.lat)
@@ -676,6 +878,7 @@ def process_local_mcp_request(
             args["latitude"] = geo.lat
             args["longitude"] = geo.lon
             display_name = getattr(geo, "display_name", location_query)
+            _set_progress(progress_bar, 45, "Location resolved. Preparing the mission...")
 
             raw_distance = ext_cast(args.get("distance"), float, 25.0)
             if raw_distance and raw_distance > 1000:
@@ -684,6 +887,32 @@ def process_local_mcp_request(
             args = apply_text_overrides(args, user_input)
 
             final_bike, is_ebike = normalize_bike_type(args.get("bike_type"))
+            context_knowledge = knowledge.for_context(
+                bike_type=final_bike, zone=zone_key(display_name)
+            )
+
+            knowledge_flex = context_knowledge.active_value("distance_flex_percent")
+            if parsed_priority_mode is None and fresh_mission and knowledge_flex is not None:
+                args["distance_flex_percent"] = knowledge_flex
+            elif "distance_flex_percent" not in args:
+                args["distance_flex_percent"] = parsed_flex_percent
+
+            knowledge_complexity = context_knowledge.active_value("complexity")
+            if (
+                fresh_mission
+                and extract_complexity_from_text(user_input) is None
+                and knowledge_complexity is not None
+            ):
+                args["complexity"] = knowledge_complexity
+
+            knowledge_fitness = context_knowledge.active_value("fitness_level")
+            if (
+                fresh_mission
+                and knowledge_fitness is not None
+                and extract_fitness_level_from_text(user_input) is None
+            ):
+                args["fitness_level"] = knowledge_fitness
+
             complexity_val = clamp_complexity(args.get("complexity", 3))
             args["complexity"] = complexity_val
 
@@ -868,6 +1097,8 @@ def process_local_mcp_request(
             log_payload("ENGINE_REQUEST", debug_args)
             log_payload("LLM_ARGS", args)
 
+            set_active_knowledge_zone(display_name)
+            _set_progress(progress_bar, 55, "Scouting route, weather, terrain and TAEL mud...")
             with trace.tool_call(name="trail_scout_simple", args=valid_args) as tool_record:
                 result = trail_scout_simple(**valid_args)
                 res_data = cast(
@@ -877,6 +1108,7 @@ def process_local_mcp_request(
                 tool_record.output = res_data
 
             status_box.update(label="Checking ride window...", state="running")
+            _set_progress(progress_bar, 75, "Route ready. Checking the ride window...")
             gonogo_duration = ext_cast(args.get("gonogo_duration_hours"), float, 2.0)
             gonogo_result, gonogo_error = _run_gonogo_for_request(
                 {
@@ -892,6 +1124,15 @@ def process_local_mcp_request(
             if gonogo_error:
                 res_data["ride_window_planner_error"] = gonogo_error
 
+            apply_mud_ground_truth(
+                res_data,
+                compute_user_knowledge(_current_user_id()),
+                str(display_name or extract_location_hint(user_input) or ""),
+            )
+            _set_progress(
+                progress_bar, 90, "Ride window checked. Preparing the briefing and exports..."
+            )
+
             log_payload("ENGINE_RESPONSE", res_data)
             log_advisories(res_data.get("warnings"))
             trace.record_decision(
@@ -902,6 +1143,7 @@ def process_local_mcp_request(
 
             if not res_data or res_data.get("status") != "Success":
                 status_box.update(label="Route planning failed", state="error")
+                _set_progress(progress_bar, 75, "Analysis stopped: no route matched.")
                 if route_mode == "point_to_point":
                     st.error(
                         "No valid A → B route matched the current parameters. Try adjusting start/destination or bike setup."
@@ -913,6 +1155,7 @@ def process_local_mcp_request(
                 return "The system could not generate a route for this configuration.", False
 
             status_box.update(label="Analysis complete", state="complete")
+            _set_progress(progress_bar, 100, "Analysis complete.")
 
             _persist_ride(
                 prompt=user_input,
@@ -1326,20 +1569,59 @@ def _feedback_option_label(options: dict[str, str], value: Any) -> str:
 
 def _render_ride_feedback_form(ride: dict[str, Any]) -> None:
     ride_id = int(ride["id"])
-    existing = get_feedback(ride_id)
+    user_id = _current_user_id()
+    existing = get_feedback(ride_id, user_id=user_id)
     route_fit_labels = {"matched": "On target", "close": "Close enough", "missed": "Missed"}
     condition_labels = {"as_forecast": "As forecast", "mixed": "Mixed", "off": "Off"}
     fueling_labels = {"right": "Right", "close": "Close", "wrong": "Wrong"}
+    effort_labels = {"too_easy": "Too easy", "right": "Right", "too_hard": "Too hard"}
+    distance_labels = {"too_short": "Too short", "right": "Right", "too_long": "Too long"}
+    battery_labels = {
+        "less": "Less than planned",
+        "as_planned": "As planned",
+        "more": "More than planned",
+    }
+    mud_actual_labels = {
+        "dry": "Dry",
+        "damp": "Damp",
+        "muddy": "Muddy",
+        "very_muddy": "Very muddy",
+    }
+    is_ebike_ride = normalize_bike_type(ride.get("bike_type"))[1]
+    is_offroad_ride = normalize_bike_type(ride.get("bike_type"))[0] in {
+        "mtb",
+        "gravel",
+        "enduro",
+        "e-mtb",
+    }
 
     st.markdown("### Post-ride feedback")
     if existing:
+        saved_parts = [
+            f"route fit **{_feedback_option_label(route_fit_labels, existing.get('route_fit'))}**",
+            f"conditions **{_feedback_option_label(condition_labels, existing.get('conditions'))}**",
+            f"fueling **{_feedback_option_label(fueling_labels, existing.get('fueling'))}**",
+        ]
+        if existing.get("effort"):
+            saved_parts.append(
+                f"effort **{_feedback_option_label(effort_labels, existing.get('effort'))}**"
+            )
+        if existing.get("distance_fit"):
+            saved_parts.append(
+                "distance "
+                f"**{_feedback_option_label(distance_labels, existing.get('distance_fit'))}**"
+            )
+        if existing.get("battery_fit"):
+            saved_parts.append(
+                f"battery **{_feedback_option_label(battery_labels, existing.get('battery_fit'))}**"
+            )
+        if existing.get("mud_actual"):
+            saved_parts.append(
+                f"actual mud **{_feedback_option_label(mud_actual_labels, existing.get('mud_actual'))}**"
+            )
+        saved_parts.append(f"rating **{existing.get('rating')}/5**")
         st.info(
-            "Saved "
-            f"{str(existing.get('created_at') or '')[:10]}: route fit "
-            f"**{_feedback_option_label(route_fit_labels, existing.get('route_fit'))}**, "
-            f"conditions **{_feedback_option_label(condition_labels, existing.get('conditions'))}**, "
-            f"fueling **{_feedback_option_label(fueling_labels, existing.get('fueling'))}**, "
-            f"rating **{existing.get('rating')}/5**."
+            f"Saved {str(existing.get('created_at') or '')[:10]}: " + ", ".join(saved_parts) + "."
         )
         if existing.get("scores_synced"):
             st.caption("Verdict accuracy and rating are linked to the original planner trace.")
@@ -1349,8 +1631,8 @@ def _render_ride_feedback_form(ride: dict[str, Any]) -> None:
             st.caption("Saved locally. This ride has no linked planner trace.")
 
     with st.form(f"ride_feedback_form_{ride_id}"):
-        columns = st.columns(3)
-        with columns[0]:
+        first_row = st.columns(3)
+        with first_row[0]:
             route_fit = cast(
                 str | None,
                 st.segmented_control(
@@ -1361,7 +1643,31 @@ def _render_ride_feedback_form(ride: dict[str, Any]) -> None:
                     key=f"ride_feedback_route_fit_{ride_id}",
                 ),
             )
-        with columns[1]:
+        with first_row[1]:
+            effort = cast(
+                str | None,
+                st.segmented_control(
+                    "Effort",
+                    options=list(EFFORT_OPTIONS),
+                    format_func=lambda value: _feedback_option_label(effort_labels, value),
+                    default=existing.get("effort") if existing else None,
+                    key=f"ride_feedback_effort_{ride_id}",
+                ),
+            )
+        with first_row[2]:
+            distance_fit = cast(
+                str | None,
+                st.segmented_control(
+                    "Distance",
+                    options=list(DISTANCE_FIT_OPTIONS),
+                    format_func=lambda value: _feedback_option_label(distance_labels, value),
+                    default=existing.get("distance_fit") if existing else None,
+                    key=f"ride_feedback_distance_{ride_id}",
+                ),
+            )
+
+        second_row = st.columns(2)
+        with second_row[0]:
             conditions = cast(
                 str | None,
                 st.segmented_control(
@@ -1372,7 +1678,7 @@ def _render_ride_feedback_form(ride: dict[str, Any]) -> None:
                     key=f"ride_feedback_conditions_{ride_id}",
                 ),
             )
-        with columns[2]:
+        with second_row[1]:
             fueling = cast(
                 str | None,
                 st.segmented_control(
@@ -1381,6 +1687,36 @@ def _render_ride_feedback_form(ride: dict[str, Any]) -> None:
                     format_func=lambda value: _feedback_option_label(fueling_labels, value),
                     default=existing.get("fueling") if existing else None,
                     key=f"ride_feedback_fueling_{ride_id}",
+                ),
+            )
+
+        battery_fit: str | None = None
+        if is_ebike_ride:
+            battery_fit = cast(
+                str | None,
+                st.segmented_control(
+                    "Battery use vs estimate",
+                    options=list(BATTERY_FIT_OPTIONS),
+                    format_func=lambda value: _feedback_option_label(battery_labels, value),
+                    default=existing.get("battery_fit") if existing else None,
+                    key=f"ride_feedback_battery_{ride_id}",
+                ),
+            )
+
+        mud_actual: str | None = None
+        if is_offroad_ride:
+            mud_actual = cast(
+                str | None,
+                st.segmented_control(
+                    "Actual mud (ground truth)",
+                    options=list(MUD_ACTUAL_OPTIONS),
+                    format_func=lambda value: _feedback_option_label(mud_actual_labels, value),
+                    default=existing.get("mud_actual") if existing else None,
+                    key=f"ride_feedback_mud_actual_{ride_id}",
+                    help=(
+                        "Optional. Use this when the real trail was clearly drier or muddier "
+                        "than the forecast. It calibrates mud guidance for the same area and soil."
+                    ),
                 ),
             )
 
@@ -1402,16 +1738,28 @@ def _render_ride_feedback_form(ride: dict[str, Any]) -> None:
 
     if not submitted:
         return
-    if not route_fit or not conditions or not fueling or rating_selection is None:
-        st.warning("Choose all three answers and a star rating before saving.")
+    if (
+        not route_fit
+        or not effort
+        or not distance_fit
+        or not conditions
+        or not fueling
+        or rating_selection is None
+    ):
+        st.warning("Choose all five answers and a star rating before saving.")
         return
 
     try:
         feedback = save_feedback(
             ride_id,
+            user_id=user_id,
             route_fit=route_fit,
             conditions=conditions,
             fueling=fueling,
+            effort=effort,
+            distance_fit=distance_fit,
+            battery_fit=battery_fit,
+            mud_actual=mud_actual,
             rating=int(rating_selection) + 1,
             note=note.strip() or None,
         )
@@ -1426,10 +1774,28 @@ def _render_ride_feedback_form(ride: dict[str, Any]) -> None:
         user_rating=int(feedback["rating"]),
     )
     if synced:
-        mark_scores_synced(ride_id, True)
+        mark_scores_synced(ride_id, True, user_id=user_id)
         st.success("Feedback saved and linked to the original planner trace.")
     else:
         st.success("Feedback saved locally.")
+
+
+def _delete_ride_from_log(ride_id: int) -> None:
+    """Delete a ride from the local log and clear now-stale UI state."""
+    try:
+        deleted = delete_ride(ride_id, user_id=_current_user_id())
+    except Exception as exc:  # noqa: BLE001 - surface storage failures in the UI
+        logger.warning("Ride log deletion failed: %s", exc)
+        st.session_state["ride_log_action_error"] = (
+            "The ride could not be deleted. Check the local data directory and retry."
+        )
+        return
+    if not deleted:
+        st.session_state["ride_log_action_error"] = "This ride no longer exists."
+        return
+    st.session_state.pop("ride_log_selector", None)
+    st.session_state.pop("ride_log_export_all", None)
+    st.session_state["ride_log_notice"] = "Ride deleted."
 
 
 def render_ride_log_tab() -> None:
@@ -1437,8 +1803,15 @@ def render_ride_log_tab() -> None:
         "Ride Log",
         "Reopen a planned mission and record how the ride actually went.",
     )
+    action_error = st.session_state.pop("ride_log_action_error", None)
+    if action_error:
+        st.error(str(action_error))
+    notice = st.session_state.pop("ride_log_notice", None)
+    if notice:
+        st.success(str(notice))
+    user_id = _current_user_id()
     try:
-        rides = list_rides()
+        rides = list_rides(user_id=user_id)
     except Exception as exc:  # noqa: BLE001 - the page must still render
         logger.warning("Ride log could not be read: %s", exc)
         st.error("The ride log could not be opened. Check the local data directory and retry.")
@@ -1453,7 +1826,7 @@ def render_ride_log_tab() -> None:
 
     labels = {_ride_label(ride): int(ride["id"]) for ride in rides}
     selected_label = st.selectbox("Saved ride", options=list(labels), key="ride_log_selector")
-    ride = get_ride(labels[str(selected_label)])
+    ride = get_ride(labels[str(selected_label)], user_id=user_id)
     if ride is None:
         st.warning("This ride is no longer available. Select another saved ride.")
         return
@@ -1469,6 +1842,50 @@ def render_ride_log_tab() -> None:
     st.caption(details)
 
     result = ride.get("result") or {}
+    ride_id = int(ride["id"])
+    export_ride_payload = get_ride_export(ride_id, user_id=user_id) or ride
+    export_col, archive_col, delete_col = st.columns([1.1, 1.1, 0.9])
+    with export_col:
+        st.download_button(
+            "Export this ride (JSON)",
+            data=json.dumps(export_ride_payload, indent=2, ensure_ascii=False, default=str),
+            file_name=f"bikescout-ride-{ride_id}.json",
+            mime="application/json",
+            key=f"ride_log_export_{ride_id}",
+        )
+    with archive_col:
+        archive = st.session_state.get("ride_log_export_all")
+        if archive:
+            st.download_button(
+                "Download all rides",
+                data=archive,
+                file_name="bikescout-rides.json",
+                mime="application/json",
+                key="ride_log_export_all_download",
+            )
+            if st.button("Rebuild archive", key="ride_log_rebuild_export"):
+                st.session_state.pop("ride_log_export_all", None)
+        else:
+            with st.popover("Export all rides"):
+                st.caption("Build a JSON archive of the saved log (up to 500 rides).")
+                if st.button("Prepare archive", key="ride_log_prepare_export"):
+                    st.session_state["ride_log_export_all"] = json.dumps(
+                        export_rides(user_id=user_id),
+                        indent=2,
+                        ensure_ascii=False,
+                        default=str,
+                    )
+    with delete_col:
+        with st.popover("Delete ride"):
+            st.warning("Delete this ride and its feedback? This cannot be undone.")
+            st.button(
+                "Confirm delete",
+                type="primary",
+                key=f"ride_log_delete_{ride_id}",
+                on_click=_delete_ride_from_log,
+                args=(ride_id,),
+            )
+
     if not isinstance(result, dict) or not result.get("info"):
         st.warning("This ride snapshot has no route details to display.")
     else:
@@ -1688,13 +2105,34 @@ def main() -> None:
     inject_global_styles()
     inject_component_styles()
 
-    selected_model_name, n_layers = render_sidebar()
+    user = _require_auth()
+
+    selection = render_sidebar()
+    with st.sidebar:
+        st.divider()
+        st.caption(f"Signed in as {user['username']}")
+        if st.button("Sign out", key="auth_sign_out"):
+            _sign_out()
+    render_rider_knowledge_panel(user)
     _sync_ors_api_key_from_ui()
-    llm = (
-        load_llm(selected_model_name, n_layers)
-        if os.path.exists(get_local_model_path(selected_model_name))
-        else None
-    )
+
+    if selection.is_remote:
+        llm = load_remote_llm(selection)
+        provider = REMOTE_PROVIDERS.get(selection.provider)
+        provider_label = provider.label if provider else "the selected provider"
+        llm_hint = (
+            f"Configure the {provider_label} API key and model in the sidebar "
+            "to use the chat planner."
+        )
+        model_label = selection.trace_name
+    else:
+        llm = (
+            load_llm(selection.name, selection.n_gpu_layers)
+            if os.path.exists(get_local_model_path(selection.name))
+            else None
+        )
+        llm_hint = "Local model not available. Download a model from the sidebar first."
+        model_label = selection.name
 
     tab_options = ["Plan a Ride", "Chat Planner", "GPX Audit", "Ride Log"]
 
@@ -1717,7 +2155,7 @@ def main() -> None:
     if current_tab == "Plan a Ride":
         render_plan_tab()
     elif current_tab == "Chat Planner":
-        render_chat_tab(llm, selected_model_name)
+        render_chat_tab(llm, model_label, llm_hint)
     elif current_tab == "GPX Audit":
         render_gpx_tab()
     else:

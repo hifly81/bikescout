@@ -68,6 +68,10 @@ uv sync --extra test --extra dev
 uv run streamlit run src/bikescout/app.py
 ```
 
+On first launch the app asks you to create a local account; the Ride Log and rider knowledge are scoped to that account and stay on your machine.
+
+The **AI engine** selector at the top of the sidebar lets you run a local GGUF model on your machine (default) or connect a cloud OpenAI-compatible provider: **OpenRouter**, **OpenCode Zen**, or any custom base URL. Paste the provider API key in the sidebar; it stays in the browser session and is never written to disk. Cloud providers receive the prompt and mission context, while routing, weather, terrain and exports stay inside BikeScout. With OpenRouter, enable **Free models only** to use the `openrouter/free` router or `:free` model variants without paid fallbacks.
+
 Full setup, Docker, local GGUF models and client-specific configs: **[BikeScout documentation](https://hifly81.github.io/bikescout/documentation/index.html)**.
 
 ## What a mission looks like

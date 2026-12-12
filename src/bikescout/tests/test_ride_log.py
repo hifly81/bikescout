@@ -154,3 +154,177 @@ def test_feedback_rejects_unknown_values() -> None:
             fueling="close",
             rating=6,
         )
+
+
+def test_delete_ride_removes_ride_and_feedback() -> None:
+    ride_id = ride_log.save_ride(prompt="Loop", briefing="Done", result=_result())
+    ride_log.save_feedback(
+        ride_id,
+        route_fit="matched",
+        conditions="as_forecast",
+        fueling="right",
+        rating=5,
+    )
+
+    assert ride_log.delete_ride(ride_id) is True
+    assert ride_log.get_ride(ride_id) is None
+    assert ride_log.get_feedback(ride_id) is None
+    assert ride_log.delete_ride(ride_id) is False
+
+
+def test_export_rides_includes_feedback_and_decoded_payload() -> None:
+    ride_id = ride_log.save_ride(
+        prompt="45 km gravel loop",
+        briefing="Mission briefing",
+        result=_result(),
+        location_name="Girona",
+        bike_type="gravel",
+    )
+    ride_log.save_feedback(
+        ride_id,
+        route_fit="close",
+        conditions="mixed",
+        fueling="close",
+        rating=4,
+    )
+
+    exported = ride_log.export_rides()
+    assert exported[0]["id"] == ride_id
+    assert exported[0]["location_name"] == "Girona"
+    assert exported[0]["warnings"] == ["Mud risk elevated"]
+    assert exported[0]["result"]["info"]["distance_km"] == pytest.approx(42.5)
+    assert exported[0]["feedback"]["rating"] == 4
+    assert "warnings_json" not in exported[0]
+    assert "result_json" not in exported[0]
+
+
+def test_get_ride_export_returns_none_for_missing_ride() -> None:
+    assert ride_log.get_ride_export(999_999) is None
+
+
+def test_feedback_stores_effort_and_distance_fit() -> None:
+    ride_id = ride_log.save_ride(prompt="Loop", briefing="Done", result=_result())
+    feedback = ride_log.save_feedback(
+        ride_id,
+        route_fit="close",
+        conditions="mixed",
+        fueling="wrong",
+        effort="too_hard",
+        distance_fit="too_long",
+        rating=2,
+    )
+
+    assert feedback["effort"] == "too_hard"
+    assert feedback["distance_fit"] == "too_long"
+    stored = ride_log.get_feedback(ride_id)
+    assert stored is not None
+    assert stored["distance_fit"] == "too_long"
+
+    with pytest.raises(ValueError, match="effort"):
+        ride_log.save_feedback(
+            ride_id,
+            route_fit="close",
+            conditions="mixed",
+            fueling="wrong",
+            effort="exhausting",
+            rating=2,
+        )
+
+
+def test_feedback_stores_battery_fit_and_rejects_unknown_values() -> None:
+    ride_id = ride_log.save_ride(prompt="Loop", briefing="Done", result=_result())
+    feedback = ride_log.save_feedback(
+        ride_id,
+        route_fit="close",
+        conditions="mixed",
+        fueling="right",
+        battery_fit="more",
+        rating=4,
+    )
+
+    assert feedback["battery_fit"] == "more"
+    stored = ride_log.get_feedback(ride_id)
+    assert stored is not None
+    assert stored["battery_fit"] == "more"
+
+    with pytest.raises(ValueError, match="battery"):
+        ride_log.save_feedback(
+            ride_id,
+            route_fit="close",
+            conditions="mixed",
+            fueling="right",
+            battery_fit="flat",
+            rating=4,
+        )
+
+
+def test_feedback_stores_mud_actual_and_rejects_unknown_values() -> None:
+    ride_id = ride_log.save_ride(prompt="Loop", briefing="Done", result=_result())
+    feedback = ride_log.save_feedback(
+        ride_id,
+        route_fit="close",
+        conditions="mixed",
+        fueling="right",
+        mud_actual="very_muddy",
+        rating=2,
+    )
+
+    assert feedback["mud_actual"] == "very_muddy"
+    stored = ride_log.get_feedback(ride_id)
+    assert stored is not None
+    assert stored["mud_actual"] == "very_muddy"
+
+    with pytest.raises(ValueError, match="mud actual"):
+        ride_log.save_feedback(
+            ride_id,
+            route_fit="close",
+            conditions="mixed",
+            fueling="right",
+            mud_actual="swamp",
+            rating=2,
+        )
+
+
+def test_rides_are_scoped_by_user() -> None:
+    first = ride_log.save_ride(user_id=1, prompt="First", briefing="Done", result=_result())
+    second = ride_log.save_ride(user_id=2, prompt="Second", briefing="Done", result=_result())
+
+    assert [ride["id"] for ride in ride_log.list_rides(user_id=1)] == [first]
+    assert [ride["id"] for ride in ride_log.list_rides(user_id=2)] == [second]
+    assert ride_log.get_ride(second, user_id=1) is None
+    assert ride_log.get_ride(second, user_id=2) is not None
+    assert ride_log.export_rides(user_id=1)[0]["id"] == first
+    assert ride_log.get_ride_export(second, user_id=1) is None
+
+
+def test_feedback_cannot_cross_users() -> None:
+    ride_id = ride_log.save_ride(user_id=1, prompt="First", briefing="Done", result=_result())
+
+    with pytest.raises(ValueError, match="belong"):
+        ride_log.save_feedback(
+            ride_id,
+            user_id=2,
+            route_fit="matched",
+            conditions="as_forecast",
+            fueling="right",
+            rating=5,
+        )
+    assert ride_log.get_feedback(ride_id, user_id=2) is None
+
+
+def test_purge_unowned_rides_keeps_owned_history() -> None:
+    legacy = ride_log.save_ride(prompt="Legacy", briefing="Done", result=_result())
+    owned = ride_log.save_ride(user_id=1, prompt="Owned", briefing="Done", result=_result())
+
+    assert ride_log.purge_unowned_rides() == 1
+    assert ride_log.get_ride(legacy) is None
+    assert ride_log.get_ride(owned, user_id=1) is not None
+
+
+def test_delete_ride_requires_owner() -> None:
+    ride_id = ride_log.save_ride(user_id=1, prompt="First", briefing="Done", result=_result())
+
+    assert ride_log.delete_ride(ride_id, user_id=2) is False
+    assert ride_log.get_ride(ride_id, user_id=1) is not None
+    assert ride_log.delete_ride(ride_id, user_id=1) is True
+    assert ride_log.get_ride(ride_id) is None

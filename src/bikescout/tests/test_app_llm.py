@@ -24,6 +24,7 @@ import requests
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from bikescout.app_llm import (
+    OPENROUTER_FREE_ROUTER,
     PLACEHOLDER_ASSISTANT,
     REMOTE_PROVIDERS,
     LlamaChatModel,
@@ -32,6 +33,7 @@ from bikescout.app_llm import (
     RemoteLlmError,
     build_tactical_chain,
     fetch_remote_models,
+    filter_free_models,
     generate_tactical_response,
     load_remote_llm,
     to_langchain_messages,
@@ -431,6 +433,24 @@ class TestRemoteChatModel:
         monkeypatch.setattr("bikescout.app_llm.requests.post", fake_post)
         with pytest.raises(RemoteLlmError, match="returned no choices"):
             _remote_model().invoke([HumanMessage(content="hi")])
+
+
+class TestFilterFreeModels:
+    def test_keeps_free_variants_and_the_free_router(self):
+        models = [
+            "openai/gpt-5.4-mini",
+            "deepseek/deepseek-r1:free",
+            OPENROUTER_FREE_ROUTER,
+            "google/gemma-4-31b-it:free",
+        ]
+        assert filter_free_models(models) == [
+            "deepseek/deepseek-r1:free",
+            OPENROUTER_FREE_ROUTER,
+            "google/gemma-4-31b-it:free",
+        ]
+
+    def test_ignores_paid_models_only(self):
+        assert filter_free_models(["openai/gpt-5.4-mini", "anthropic/claude-opus-4"]) == []
 
 
 class TestFetchRemoteModels:

@@ -510,6 +510,37 @@ class TestAppScript:
         assert selection.model_id == "openai/gpt-5.4-mini"
         assert at.session_state["messages"][-1]["content"] == "Remote ready."
 
+    def test_openrouter_free_only_defaults_to_free_router(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ORS_API_KEY", "test-key")
+
+        at = _new_app()
+        at.session_state["llm_engine"] = "OpenRouter"
+        at.session_state["remote_free_only_openrouter"] = True
+        at.session_state["remote_model_text_openrouter"] = "openai/gpt-5.4-mini"
+        at.run()
+
+        assert not at.exception
+        assert at.session_state["remote_model_text_openrouter"] == "openrouter/free"
+
+    def test_openrouter_free_only_filters_loaded_models(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("ORS_API_KEY", "test-key")
+
+        at = _new_app()
+        at.session_state["llm_engine"] = "OpenRouter"
+        at.session_state["remote_free_only_openrouter"] = True
+        at.session_state["remote_models_openrouter"] = [
+            "openai/gpt-5.4-mini",
+            "deepseek/deepseek-r1:free",
+            "openrouter/free",
+        ]
+        at.session_state["remote_model_choice_openrouter"] = "openai/gpt-5.4-mini"
+        at.run()
+
+        assert not at.exception
+        assert at.session_state["remote_model_choice_openrouter"] == "openrouter/free"
+
     def test_gpx_audit_shows_weather_and_model_provenance(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         monkeypatch.setenv("ORS_API_KEY", "test-key")

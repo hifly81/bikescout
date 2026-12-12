@@ -35,11 +35,13 @@ from bikescout.app_llm import (
     CUSTOM_MODEL_OPTION,
     LOCAL_BACKEND,
     LOCAL_MODELS_DIR,
+    OPENROUTER_FREE_ROUTER,
     REMOTE_BACKEND,
     REMOTE_PROVIDERS,
     LlmSelection,
     RemoteLlmError,
     fetch_remote_models,
+    filter_free_models,
     get_local_model_path,
     get_model_config,
     get_model_size_label,
@@ -1264,6 +1266,19 @@ def _render_remote_model_controls(provider: str) -> LlmSelection:
         if cfg.docs_url:
             st.caption(f"API keys: {cfg.docs_url}")
 
+    free_only = False
+    if provider == "openrouter":
+        free_only = bool(
+            st.checkbox(
+                "Free models only",
+                key="remote_free_only_openrouter",
+                help=(
+                    "Use the openrouter/free router or a model whose ID ends "
+                    "with :free. No paid fallback is added."
+                ),
+            )
+        )
+
     models_key = f"remote_models_{provider}"
     models = st.session_state.get(models_key)
     if not isinstance(models, list):
@@ -1282,42 +1297,64 @@ def _render_remote_model_controls(provider: str) -> LlmSelection:
                 fetched = []
             st.session_state[models_key] = fetched
             models = fetched
+            visible_count = len(filter_free_models(fetched)) if free_only else len(fetched)
             if fetched:
-                st.success(f"Loaded {len(fetched)} chat models.")
+                label = "free chat models" if free_only else "chat models"
+                st.success(f"Loaded {visible_count} {label}.")
             else:
                 st.warning("No chat models returned. Enter the model ID manually.")
 
+    default_model = OPENROUTER_FREE_ROUTER if free_only else cfg.default_model
+    menu_models = filter_free_models(models) if free_only else list(models)
+    if free_only and models and not menu_models:
+        st.warning(
+            "No free chat models were returned. Enter openrouter/free or a :free model ID manually."
+        )
+
     model_id = ""
-    if models:
-        default_model = cfg.default_model
-        index = models.index(default_model) if default_model in models else 0
+    if menu_models:
+        choice_key = f"remote_model_choice_{provider}"
+        if st.session_state.get(choice_key) not in menu_models:
+            st.session_state.pop(choice_key, None)
+        index = menu_models.index(default_model) if default_model in menu_models else 0
         model_id = str(
             st.selectbox(
                 "Model",
-                models,
+                menu_models,
                 index=index,
-                key=f"remote_model_choice_{provider}",
+                key=choice_key,
             )
         )
         with st.expander("Use a different model ID"):
             manual = st.text_input(
                 "Custom model ID",
                 key=f"remote_model_manual_{provider}",
-                placeholder=cfg.default_model or "provider/model",
+                placeholder=default_model or "provider/model",
             )
         if manual.strip():
             model_id = manual.strip()
     else:
         text_key = f"remote_model_text_{provider}"
-        if text_key not in st.session_state:
+        current_text = str(st.session_state.get(text_key) or "").strip()
+        if free_only and (
+            not current_text
+            or (current_text != OPENROUTER_FREE_ROUTER and not current_text.endswith(":free"))
+        ):
+            st.session_state[text_key] = OPENROUTER_FREE_ROUTER
+        elif text_key not in st.session_state:
             st.session_state[text_key] = cfg.default_model
         model_id = str(
             st.text_input(
                 "Model ID",
                 key=text_key,
-                placeholder=cfg.default_model or "provider/model",
+                placeholder=default_model or "provider/model",
             )
         )
+        if free_only:
+            st.caption(
+                "openrouter/free routes each request to a free model. "
+                "Free models are rate-limited and may be unavailable."
+            )
 
     st.caption(
         "Prompts and mission details are sent to the selected provider. "

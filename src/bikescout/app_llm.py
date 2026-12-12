@@ -65,6 +65,9 @@ PLACEHOLDER_ASSISTANT = "Connection established. Provide input..."
 LOCAL_BACKEND = "local"
 REMOTE_BACKEND = "remote"
 
+# OpenRouter router that only dispatches to free models, never to paid ones.
+OPENROUTER_FREE_ROUTER = "openrouter/free"
+
 
 @dataclass(frozen=True)
 class RemoteProvider:
@@ -620,6 +623,15 @@ def fetch_remote_models(provider: str, api_key: str = "", timeout: float = 15.0)
             continue
         model_ids.add(model_id)
     return sorted(model_ids)
+
+
+def filter_free_models(models: Sequence[str]) -> list[str]:
+    """Keep OpenRouter free models and its free-only router."""
+    return [
+        model_id
+        for model_id in models
+        if model_id == OPENROUTER_FREE_ROUTER or model_id.endswith(":free")
+    ]
 
 
 def _looks_non_chat_model(model_id: str) -> bool:
